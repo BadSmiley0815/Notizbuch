@@ -154,7 +154,17 @@ def render_page_png(data, region=None):
     """Zeichnet Handschrift (Striche) und die Umrisse von Textfeldern/Bildern als PNG.
     region (x0, y0, x1, y1): nur diesen Ausschnitt (z. B. den in der App markierten Bereich).
     Gibt (png_bytes, info) zurück oder (None, None), wenn es nichts zu zeichnen gibt."""
-    strokes = [s for s in (data.get("strokes") or []) if isinstance(s, dict) and s.get("pts")]
+    strokes, budget = [], 200000              # Obergrenze: Punkte gesamt (Schutz vor riesigen Seiten)
+    for s in (data.get("strokes") or [])[:20000]:
+        if not isinstance(s, dict) or not isinstance(s.get("pts"), list):
+            continue
+        pts = [p for p in s["pts"][:budget] if isinstance(p, (list, tuple)) and len(p) >= 2
+               and all(isinstance(v, (int, float)) and abs(v) < 1e6 for v in p[:2])]
+        if pts:
+            budget -= len(pts)
+            strokes.append(dict(s, pts=pts))
+        if budget <= 0:
+            break
     if region:
         strokes = [s for s in strokes if any(region[0] <= p[0] <= region[2] and region[1] <= p[1] <= region[3] for p in s["pts"])]
     if not strokes:
@@ -205,7 +215,11 @@ def render_page_png(data, region=None):
         col = _hex(s.get("color"))
         hl = s.get("tool") == "hl"
         alpha = 0.35 if hl else 1.0
-        base = max(1.0, float(s.get("size") or 4) * scale * 0.5)
+        try:
+            sz = min(60.0, max(0.5, float(s.get("size") or 4)))     # Strichstärke begrenzen
+        except (TypeError, ValueError):
+            sz = 4.0
+        base = max(1.0, sz * scale * 0.5)
         pts = s["pts"]
         painted = set()
         prev = None
@@ -591,7 +605,7 @@ def save_upload(srv, con, data, mime, name):
 
 # ------------------------------------------------------------------ Import-Ordner auf der Synology
 # Freigegebener Ordner „Notizbuch-Import“ (legt das Paket an). Andere Programme – z. B. der Mail-Connector
-# auf dem w11-server – legen Dateien dort ab; add_image/add_attachment holen sie mit import_file ab.
+# auf einem anderen Rechner – legen Dateien dort ab; add_image/add_attachment holen sie mit import_file ab.
 IMPORT_DIR = os.environ.get("NOTES_IMPORT") or "/var/packages/Notizbuch/shares/Notizbuch-Import"
 IMPORT_DONE = "_importiert"
 SKIP_NAMES = ("#recycle", "@eaDir", IMPORT_DONE, "Thumbs.db", "desktop.ini")
@@ -649,8 +663,16 @@ def _mark_imported(args):
     _clean_imported(d)
 
 
+def _need_import(ctx):
+    # Der Import-Ordner ist ein gemeinsamer Ordner auf dem NAS – nur Zugänge von DSM-Administratoren
+    if ctx is None or not ctx.srv.is_admin(ctx.user):
+        raise ToolError("Der Import-Ordner steht nur Zugängen von DSM-Administratoren zur Verfügung. "
+                        "Bitte Bilder/Dateien über upload_id oder data_base64 übergeben.")
+
+
 def tool_list_import_files(ctx, args):
     ctx.need_write()                          # Import-Ordner nur für Zugänge mit Schreibrecht
+    _need_import(ctx)
     d = _import_dir()
     _clean_imported(d)
     rows = []
@@ -668,6 +690,7 @@ def tool_list_import_files(ctx, args):
 
 def _decode_upload(args, ctx=None):
     if args.get("import_file"):
+        _need_import(ctx)
         p = _import_path(args["import_file"])
         if os.path.getsize(p) > MAX_UPLOAD:
             raise ToolError("Datei zu groß (%.1f MB, höchstens %d MB)." % (os.path.getsize(p) / 1048576, MAX_UPLOAD // 1048576))

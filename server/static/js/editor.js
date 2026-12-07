@@ -142,11 +142,18 @@ export function sanitizeHTML(html) {
         const href = ch.tagName === 'A' ? ch.getAttribute('href') : null;
         const todo = ch.tagName === 'DIV' && ch.classList.contains('todo') ? (ch.classList.contains('done') ? 'todo done' : 'todo') : null;
         const head = ch.tagName === 'DIV' && ch.classList.contains('done-head');
+        // Konfliktblöcke aus dem Zusammenführen (merge.js) behalten
+        const cf = ch.tagName === 'DIV' && ch.classList.contains('cf');
+        const cg = cf && /^\d{1,6}$/.test(ch.dataset.cg || '') ? ch.dataset.cg : null;
+        const who = cf && /^[^<>"&]{1,64}$/.test(ch.dataset.who || '') ? ch.dataset.who : null;
+        const keep = ch.tagName === 'SPAN' && ch.classList.contains('cf-keep');
         const by = todo && /^[^<>"&]{1,64}$/.test(ch.dataset.by || '') ? ch.dataset.by : null;
         const at = todo && /^\d{10,14}$/.test(ch.dataset.at || '') ? ch.dataset.at : null;
         [...ch.attributes].forEach(a => ch.removeAttribute(a.name));
         if (todo) { ch.className = todo; if (by) ch.dataset.by = by; if (at) ch.dataset.at = at; }   // Aufgabenzeilen behalten
         if (head) { ch.className = 'done-head'; ch.setAttribute('contenteditable', 'false'); }
+        if (cf) { ch.className = 'cf'; if (cg) ch.dataset.cg = cg; if (who) ch.dataset.who = who; }
+        if (keep) { ch.className = 'cf-keep'; ch.setAttribute('contenteditable', 'false'); ch.title = 'Diese Fassung behalten'; }
         if (href && /^(https?:|mailto:)/i.test(href)) { ch.setAttribute('href', href); ch.setAttribute('target', '_blank'); ch.setAttribute('rel', 'noopener'); }
       } else if (ch.nodeType !== 3) {
         ch.remove();
@@ -470,7 +477,7 @@ export class Editor {
       el.style.width = (it.w || 400) + 'px';
       el.innerHTML = '<div class="grip" title="Verschieben"></div><div class="tx-tools"><button class="tt-more" title="Mehr">⋯</button><button class="tt-del" title="Textfeld löschen">✕</button></div><div class="tx" contenteditable="true" spellcheck="true"></div><div class="rs" title="Breite ändern"></div>';
       const tx = el.querySelector('.tx');
-      tx.innerHTML = upgradeTodos(it.html || '');
+      tx.innerHTML = sanitizeHTML(upgradeTodos(it.html || ''));   // nie ungefiltert anzeigen (Inhalte anderer Benutzer)
       if (this.isLocked()) tx.contentEditable = 'false';
       tx.addEventListener('input', () => { it.html = tx.innerHTML; this.stamp(it); this.pushBelow(it, el); this.changed(); this.layoutSoon(); this.updateDoneChip(it, el); });
       requestAnimationFrame(() => { el._h = el.offsetHeight; if (it.fit) this.fitNew(it, el); });

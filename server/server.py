@@ -46,7 +46,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import mcp
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 CLIENT_DIR = os.path.join(BASE_DIR, "client")      # Windows-Installer und Android-App für automatische Updates
@@ -66,6 +66,15 @@ TLS_KEY = os.environ.get("NOTES_TLS_KEY", "")
 USE_TLS = bool(TLS_CERT and TLS_KEY and os.path.isfile(TLS_CERT) and os.path.isfile(TLS_KEY))
 
 MAX_JSON = 95 * 1024 * 1024
+MAX_LOGIN = 16 * 1024               # Anmeldung: nur kleine Anfragen (vor der Prüfung)
+MAX_CONNECTIONS = 64                # gleichzeitige Verbindungen
+GROUP_PATH = os.environ.get("NOTES_GROUP", "/etc/group")
+TRUSTED_PROXY_NETS = ("127.", "::1", "10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.", "fd", "fc")
+# Dateien, die direkt im Browser angezeigt werden dürfen – alles andere nur als Download
+INLINE_MIME = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "application/pdf"}
+CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; "
+       "img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
+       "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 MAX_FILE = 100 * 1024 * 1024
 SESSION_DAYS = 30
 KEEP_DAYS = 30                      # Papierkorb und Seitenverlauf
@@ -112,6 +121,8 @@ CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, page TE
 CREATE INDEX IF NOT EXISTS idx_history_page ON history(page, id);
 CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, mime TEXT, name TEXT, size INTEGER, created INTEGER, user TEXT);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL, ua TEXT);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user);
 """
 
 
@@ -146,9 +157,11 @@ def convert_url():
         con = db()
         try:
             v = get_meta(con, "convert_url")
-            return (DEFAULT_CONVERT_URL if v is None else v).rstrip("/")
+            v = (DEFAULT_CONVERT_URL if v is None else v).rstrip("/")
         finally:
             con.close()
+        # eine früher (vor 1.9.1) gespeicherte Adresse außerhalb des Heimnetzes nicht mehr benutzen
+        return v if (not v or local_url(v)) else ""
 
 
 def _http(url, data=None, headers=None, timeout=10):
@@ -218,6 +231,37 @@ def users_map(con):
 def accessible(con, user):
     """{notebook_id: role} für alle Notizbücher, die der Benutzer sehen darf."""
     return {r["nb"]: r["role"] for r in con.execute("SELECT nb, role FROM acl WHERE user=?", (user,))}
+
+
+_FILE_VIS = {}
+_FILE_VIS_LOCK = threading.Lock()
+
+
+def file_visible(con, user, fid, owner):
+    """Datei lesen darf der Besitzer – oder wer ein Notizbuch sieht, in dem die Datei vorkommt."""
+    if owner and owner == user:
+        return True
+    key = (user, fid)
+    now = time.time()
+    with _FILE_VIS_LOCK:
+        hit = _FILE_VIS.get(key)
+        if hit and now - hit[1] < 300:
+            return hit[0]
+    nbs = list(accessible(con, user).keys())
+    ok = False
+    for i in range(0, len(nbs), 400):
+        part = nbs[i:i + 400]
+        q = "SELECT 1 FROM records WHERE (nb IN (%s) OR id IN (%s)) AND instr(data, ?) > 0 LIMIT 1" % (
+            ",".join("?" * len(part)), ",".join("?" * len(part)))
+        if con.execute(q, part + part + [fid]).fetchone():
+            ok = True
+            break
+    with _FILE_VIS_LOCK:
+        if len(_FILE_VIS) > 20000:
+            _FILE_VIS.clear()
+        if ok:                      # nur Treffer merken – neu geteilte Seiten sollen sofort gehen
+            _FILE_VIS[key] = (ok, now)
+    return ok
 
 
 def notebook_info(con, user):
@@ -526,6 +570,55 @@ def dsm_users():
     return out
 
 
+def local_url(url):
+    """Nur Ziele im eigenen Netz (Loopback, privat, link-local) – verhindert Datenabfluss nach außen."""
+    import ipaddress
+    import socket
+    try:
+        host = urllib.parse.urlparse(url).hostname
+        if not host:
+            return False
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        except ValueError:
+            return False
+        if not (ip.is_loopback or ip.is_private or ip.is_link_local):
+            return False
+    return bool(infos)
+
+
+def dsm_admins():
+    """Mitglieder der DSM-Gruppe „administrators“ (aus /etc/group)."""
+    try:
+        with open(GROUP_PATH, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                p = line.rstrip("\n").split(":")
+                if len(p) >= 4 and p[0] == "administrators":
+                    return {u.strip().lower() for u in p[3].split(",") if u.strip()}
+    except OSError:
+        pass
+    return set()
+
+
+def is_admin(user):
+    return bool(user) and user.lower() in dsm_admins()
+
+
+def dsm_user_exists(user):
+    """Gibt es das DSM-Konto noch? (Gelöschte Benutzer verlieren ihre Claude-Zugänge.)"""
+    if not os.path.isfile(PASSWD_PATH):
+        return True
+    try:
+        with open(PASSWD_PATH, encoding="utf-8", errors="replace") as f:
+            return any(line.split(":", 1)[0].lower() == user.lower() for line in f)
+    except OSError:
+        return True
+
+
 def user_allowed(user):
     if not ALLOWED_PATH or not os.path.isfile(ALLOWED_PATH):
         return True
@@ -559,6 +652,8 @@ class RateLimit(object):
 
 
 RATE = RateLimit()
+RATE_USER = RateLimit(limit=10, window=900)      # je Konto, unabhängig von der Absender-Adresse
+RATE_ALL = RateLimit(limit=60, window=900)       # insgesamt – schützt vor einer DSM-Sperre von 127.0.0.1
 
 
 # ------------------------------------------------------------------ Sitzungen
@@ -570,26 +665,42 @@ def b64d(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)).decode("utf-8")
 
 
-def make_token(user):
-    ts = str(int(time.time()))
-    u = b64e(user)
-    sig = hmac.new(SECRET, (u + "." + ts).encode(), hashlib.sha256).hexdigest()
-    return "%s.%s.%s" % (u, ts, sig)
+def make_token(user, ua=""):
+    """Neue Sitzung: zufällige ID, in der Datenbank gespeichert (Abmelden macht sie ungültig)."""
+    sid = secrets.token_urlsafe(32)
+    with DB_LOCK:
+        con = db()
+        con.execute("INSERT INTO sessions(id,user,created,ua) VALUES(?,?,?,?)", (sid, user, int(time.time()), (ua or "")[:200]))
+        con.commit()
+        con.close()
+    return sid
 
 
 def token_user(token):
+    if not token or len(token) > 100:
+        return None
     try:
-        u, ts, sig = token.split(".")
-        good = hmac.new(SECRET, (u + "." + ts).encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(good, sig):
-            return None
-        if time.time() - int(ts) > SESSION_DAYS * 86400:
-            return None
-        user = b64d(u)
-        user = user.strip().lower()   # Sitzungen aus Version 1.2 enthalten evtl. Großbuchstaben
-        return user if user_allowed(user) else None
+        con = db()
+        r = con.execute("SELECT user, created FROM sessions WHERE id=?", (token,)).fetchone()
+        con.close()
     except Exception:
         return None
+    if not r or time.time() - r["created"] > SESSION_DAYS * 86400:
+        return None
+    user = r["user"]
+    return user if user_allowed(user) else None
+
+
+def end_sessions(token=None, user=None):
+    with DB_LOCK:
+        con = db()
+        if token:
+            con.execute("DELETE FROM sessions WHERE id=?", (token,))
+        if user:
+            con.execute("DELETE FROM sessions WHERE user=?", (user,))
+        con.execute("DELETE FROM sessions WHERE created < ?", (int(time.time()) - SESSION_DAYS * 86400,))
+        con.commit()
+        con.close()
 
 
 # ------------------------------------------------------------------ Sync
@@ -875,23 +986,53 @@ class Handler(BaseHTTPRequestHandler):
             got += len(c)
         return b"".join(chunks)
 
-    def read_json(self):
-        return json.loads(self.read_body(MAX_JSON).decode("utf-8") or "{}")
+    def end_headers(self):
+        # Grundschutz für alle Antworten
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        BaseHTTPRequestHandler.end_headers(self)
+
+    def read_json(self, limit=MAX_JSON):
+        v = json.loads(self.read_body(limit).decode("utf-8") or "{}")
+        if not isinstance(v, dict):
+            raise ValueError("JSON-Objekt erwartet")
+        return v
 
     def client_ip(self):
-        # Hinter Cloudflare Tunnel liefert CF-Connecting-IP die echte Adresse
-        for h in ("CF-Connecting-IP", "X-Forwarded-For"):
-            v = self.headers.get(h)
-            if v:
-                return v.split(",")[0].strip()
-        return self.client_address[0]
+        # Hinter Cloudflare Tunnel/Reverse-Proxy liefert CF-Connecting-IP die echte Adresse –
+        # aber nur glauben, wenn die Gegenstelle selbst lokal ist (Proxy im eigenen Netz).
+        peer = self.client_address[0]
+        if peer.startswith(TRUSTED_PROXY_NETS):
+            for h in ("CF-Connecting-IP", "X-Forwarded-For"):
+                v = self.headers.get(h)
+                if v:
+                    return v.split(",")[0].strip()
+        return peer
 
-    def session_user(self):
+    def session_token(self):
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _, v = part.strip().partition("=")
             if k == "nb_session" and v:
-                return token_user(v)
+                return v
         return None
+
+    def session_user(self):
+        t = self.session_token()
+        return token_user(t) if t else None
+
+    def foreign_request(self):
+        """Schutz gegen Anfragen, die eine fremde Webseite im Browser auslöst (CSRF)."""
+        site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+        if site:                                   # moderne Browser: eindeutige Angabe
+            return site in ("cross-site", "same-site")
+        origin = self.headers.get("Origin")        # ältere Browser: Herkunft mit Host vergleichen
+        if origin and origin != "null" and origin.startswith(("http://", "https://")):
+            host = urllib.parse.urlparse(origin).netloc.lower()
+            hosts = {(self.headers.get(h) or "").lower() for h in ("Host", "X-Forwarded-Host")}
+            if host not in hosts and not host.startswith("appassets.androidplatform.net"):
+                return True
+        return False
 
     def session_cookie(self, token, max_age):
         secure = "; Secure" if (USE_TLS or self.headers.get("X-Forwarded-Proto") == "https") else ""
@@ -913,6 +1054,9 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, method):
         self._consumed = False
         try:
+            if method in ("POST", "PUT", "DELETE") and self.foreign_request():
+                log("Fremde Anfrage abgelehnt: %s %s (Origin %s)" % (method, self.path.split("?")[0][:60], self.headers.get("Origin")))
+                return self.send_json({"error": "Anfrage von fremder Seite abgelehnt"}, 403)
             self._route(method)
         finally:
             # Nicht gelesenen Request-Body verwerfen, sonst stört er die nächste
@@ -975,6 +1119,17 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/logout" and method == "POST":
             presence(user, None) if user else None
+            tok = self.session_token()
+            if tok:
+                end_sessions(token=tok)
+            return self.send_json({"ok": True}, headers={"Set-Cookie": self.session_cookie("", 0)})
+
+        if path == "/api/logout-all" and method == "POST":
+            if not user:
+                return self.send_json({"error": "Nicht angemeldet"}, 401)
+            presence(user, None)
+            end_sessions(user=user)
+            log("Überall abgemeldet: %s" % user)
             return self.send_json({"ok": True}, headers={"Set-Cookie": self.session_cookie("", 0)})
 
         if not user:
@@ -1085,9 +1240,13 @@ class Handler(BaseHTTPRequestHandler):
                                    "ext": list(CONVERT_EXT)})
 
         if path == "/api/convert/config" and method == "POST":
-            url = (self.read_json().get("url") or "").strip().rstrip("/")
+            if not is_admin(user):
+                return self.send_json({"ok": False, "error": "Nur ein DSM-Administrator darf den Umwandlungs-Dienst ändern."}, 403)
+            url = str(self.read_json(MAX_LOGIN).get("url") or "").strip().rstrip("/")
             if url and not re.match(r"^https?://[^\s/]+(:\d+)?(/[^\s]*)?$", url):
                 return self.send_json({"ok": False, "error": "Adresse muss mit http:// oder https:// beginnen"}, 400)
+            if url and not local_url(url):
+                return self.send_json({"ok": False, "error": "Der Umwandlungs-Dienst muss im Heimnetz laufen (z. B. http://127.0.0.1:3001)."}, 400)
             if url:
                 try:
                     _http(url + "/health", timeout=8).read()
@@ -1193,11 +1352,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def login(self):
         ip = self.client_ip()
-        body = self.read_json()
-        name = (body.get("user") or "").strip()
-        pw = body.get("password") or ""
-        otp = (body.get("otp") or "").strip()
-        if RATE.blocked(ip):
+        body = self.read_json(MAX_LOGIN)
+        name = str(body.get("user") or "").strip()[:64]
+        pw = str(body.get("password") or "")[:256]
+        otp = str(body.get("otp") or "").strip()[:16]
+        acct = "u:" + name.lower()
+        if RATE.blocked(ip) or RATE_USER.blocked(acct) or RATE_ALL.blocked("*"):
             return self.send_json({"error": "Zu viele Fehlversuche. Bitte 15 Minuten warten."}, 429)
         if not name or not pw:
             return self.send_json({"error": "Benutzername und Passwort eingeben."}, 400)
@@ -1208,6 +1368,8 @@ class Handler(BaseHTTPRequestHandler):
             if code in (403, 406) and not otp:
                 return self.send_json({"error": DSM_ERRORS.get(code), "need_otp": code == 403}, 401)
             RATE.fail(ip)
+            RATE_USER.fail(acct)
+            RATE_ALL.fail("*")
             time.sleep(1.0)
             log("Anmeldung fehlgeschlagen für %r von %s (DSM-Code %s)" % (name, ip, code))
             return self.send_json({"error": DSM_ERRORS.get(code, "Anmeldung fehlgeschlagen.") + " (DSM-Code %s)" % code,
@@ -1217,6 +1379,7 @@ class Handler(BaseHTTPRequestHandler):
             RATE.fail(ip)
             return self.send_json({"error": "Dieser Benutzer ist für das Notizbuch nicht freigegeben."}, 403)
         RATE.reset(ip)
+        RATE_USER.reset(acct)
         with DB_LOCK:
             con = db()
             ensure_user(con, ident)
@@ -1225,9 +1388,15 @@ class Handler(BaseHTTPRequestHandler):
             con.close()
         log("Anmeldung: %s von %s" % (ident, ip))
         return self.send_json({"ok": True, "user": ident, "me": me},
-                              headers={"Set-Cookie": self.session_cookie(make_token(ident), SESSION_DAYS * 86400)})
+                              headers={"Set-Cookie": self.session_cookie(make_token(ident, self.headers.get("User-Agent")), SESSION_DAYS * 86400)})
 
     def put_file(self, user, fid):
+        con = db()
+        r = con.execute("SELECT user FROM files WHERE id=?", (fid,)).fetchone()
+        con.close()
+        if r and r["user"] and r["user"] != user:
+            # Datei-IDs sind fest vergeben – fremde Dateien dürfen nicht überschrieben werden
+            return self.send_json({"error": "Datei gehört einem anderen Benutzer"}, 409)
         data = self.read_body(MAX_FILE)
         mime = (self.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip()
         name = self.headers.get("X-File-Name") or ""
@@ -1255,12 +1424,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "Nicht angemeldet"}, 401)
         con = db()
         r = con.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+        ok = bool(r) and file_visible(con, user, fid, r["user"])
         con.close()
         p = os.path.join(FILES_DIR, fid)
-        if not r or not os.path.isfile(p):
+        if not r or not ok or not os.path.isfile(p):
             return self.send_json({"error": "not found"}, 404)
+        mime = (r["mime"] or "").lower()
         self.send_response(200)
-        self.send_header("Content-Type", r["mime"] or "application/octet-stream")
+        if mime in INLINE_MIME:
+            self.send_header("Content-Type", mime)
+        else:
+            # Alles andere (HTML, SVG, Skripte …) nie im Browser ausführen – nur herunterladen
+            self.send_header("Content-Type", "application/octet-stream")
+            fn = re.sub(r'[^A-Za-z0-9._ -]', '_', r["name"] or "datei")[:100] or "datei"
+            self.send_header("Content-Disposition", 'attachment; filename="%s"; filename*=UTF-8\'\'%s'
+                             % (fn, urllib.parse.quote((r["name"] or "datei")[:200])))
+        if mime != "application/pdf":      # der PDF-Betrachter des Browsers läuft nicht in einer Sandbox
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
         self.send_header("Content-Length", str(os.path.getsize(p)))
         self.send_header("Cache-Control", "private, max-age=31536000, immutable")
         self.end_headers()
@@ -1287,20 +1467,29 @@ class Handler(BaseHTTPRequestHandler):
         upload = token.endswith("/upload")
         if upload:
             token = token[:-7]
+        # Zugang prüfen und Daten lesen OHNE die Datenbank-Sperre (langsame Gegenstellen blockieren sonst alle)
+        con = db()
+        try:
+            row = mcp.token_lookup(con, token)
+        finally:
+            con.close()
+        if row is None or not user_allowed(row["user"]) or not dsm_user_exists(row["user"]):
+            RATE.fail(ip)
+            return self.send_json({"error": "not found"}, 404)
+        if upload and not row["write"]:
+            return self.send_json({"error": "Zugang hat kein Schreibrecht"}, 403)
+        raw = self.read_body(mcp.MAX_UPLOAD if upload else 30 * 1024 * 1024)   # Bilder/PDFs als Base64
         with DB_LOCK:
             con = db()
             try:
-                row = mcp.token_lookup(con, token)
-                if row is None or not user_allowed(row["user"]):
-                    RATE.fail(ip)
+                row = mcp.token_lookup(con, token)       # in der Zwischenzeit widerrufen?
+                if row is None:
                     return self.send_json({"error": "not found"}, 404)
                 con.execute("UPDATE mcp_tokens SET last_used=? WHERE id=?", (now_ms(), row["id"]))
                 con.commit()
                 if upload:
                     # Datei roh hochladen (z. B. per curl), danach add_image/add_attachment mit upload_id
-                    if not row["write"]:
-                        return self.send_json({"error": "Zugang hat kein Schreibrecht"}, 403)
-                    data = self.read_body(mcp.MAX_UPLOAD)
+                    data = raw
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     name = (q.get("name") or [""])[0] or urllib.parse.unquote(self.headers.get("X-File-Name") or "")
                     mime = (self.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip()
@@ -1309,7 +1498,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"upload_id": fid, "size": len(data), "name": name,
                                            "hint": "Jetzt add_image oder add_attachment mit upload_id aufrufen."})
                 try:
-                    body = json.loads(self.read_body(30 * 1024 * 1024).decode("utf-8") or "null")   # Bilder/PDFs als Base64
+                    body = json.loads(raw.decode("utf-8") or "null")
                 except ValueError:
                     return self.send_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, 400)
                 srv = sys.modules[__name__]
@@ -1372,6 +1561,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         # no-transform: Proxys (Cloudflare) dürfen die Dateien nicht verändern
         self.send_header("Cache-Control", "no-cache, no-transform")
+        if full.endswith(".html"):
+            self.send_header("Content-Security-Policy", CSP)
         self.end_headers()
         if method != "HEAD":
             self.wfile.write(body)
@@ -1379,6 +1570,28 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 64
+    _slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request, client_address):
+        # Zu viele gleichzeitige Verbindungen: neue sofort schließen statt Threads ohne Ende
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            ThreadingHTTPServer.process_request(self, request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            ThreadingHTTPServer.process_request_thread(self, request, client_address)
+        finally:
+            self._slots.release()
 
     def handle_error(self, request, client_address):
         e = sys.exc_info()[1]

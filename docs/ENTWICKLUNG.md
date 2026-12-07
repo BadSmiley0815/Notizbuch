@@ -36,3 +36,22 @@ Die Oberfläche wird von Windows- und Android-App automatisch von der Synology n
 - Bestehende Inhalte nie ungefragt löschen; Rückgängig und Seitenverlauf müssen immer funktionieren.
 - Jede Version: Versionsnummer an den drei Stellen erhöhen, Commit + Tag, SPK (und ggf. exe/APK) als Release.
 - Android-Schlüssel (`*.jks`, `keystore.properties`) gehören nie ins Repository.
+
+## Tests
+
+Voraussetzung: Python 3, OpenSSL, Playwright mit Chromium.
+
+```
+tests/start.sh                       # Mock-DSM (Port 5999) + frischer Server auf https://127.0.0.1:8770
+python3 tests/smoke_test.py          # Grundtest
+python3 tests/security_test.py       # Sicherheit (Schadcode, Dateien, Sitzungen, CSRF, MCP …)
+python3 tests/csp_test.py            # OCR und PDF laufen mit der Content-Security-Policy
+```
+Testkonten (nur Mock): `roman`/`Geheim!1` (Administrator), `flo`/`Flo!2345`, `eve`/`Eve!2345`.
+
+## Sicherheit
+
+- Notiz-HTML wird beim Speichern **und** beim Anzeigen durch `sanitizeHTML` (editor.js) gefiltert – neue erlaubte Elemente dort eintragen.
+- Farben und andere Werte aus Seitendaten nie ungeprüft in `innerHTML`/`style` schreiben (`safeColor`).
+- Sitzungen liegen in der Tabelle `sessions`; Admin = DSM-Gruppe `administrators` (`/etc/group`, für Tests `NOTES_GROUP`).
+- Absender-Adressen aus `CF-Connecting-IP`/`X-Forwarded-For` gelten nur, wenn die Gegenstelle im eigenen Netz liegt.

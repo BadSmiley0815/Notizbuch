@@ -1,0 +1,2 @@
+administrators:x:101:admin,roman
+users:x:100:roman,flo,eve

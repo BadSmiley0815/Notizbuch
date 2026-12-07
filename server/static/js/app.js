@@ -7,6 +7,8 @@ import { isPrintable, isPdf, extOf, pdfToPages } from './printout.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const PALETTE = ['#7b3fa0', '#2f6fb0', '#2e8b57', '#c0662b', '#b8324a', '#3c8d93', '#8a6d1f', '#5b5f97'];
+// Farben aus synchronisierten Daten nur als echte Farbwerte verwenden
+function safeColor(c, fallback) { return /^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : fallback; }
 const SIZES = [1.5, 2.5, 4.5];
 
 const ui = {
@@ -520,9 +522,10 @@ function renderNav() {
     const open = ui.open.has(nb.id);
     const row = el('div', 'nb-row' + (ui.notebook === nb.id ? ' current' : ''));
     row.innerHTML = `<button class="twisty" aria-label="Auf-/Zuklappen">${icon(open ? 'chev-down' : 'chev-right')}</button>
-      <span class="nb-icon" style="color:${nb.data.color || PALETTE[0]}">${icon('book')}</span>
+      <span class="nb-icon">${icon('book')}</span>
       <span class="label"></span><span class="shared" hidden title="">${icon('users')}</span><button class="more" aria-label="Optionen">${icon('more')}</button>`;
     $('.label', row).textContent = nb.data.name || 'Notizbuch';
+    $('.nb-icon', row).style.color = safeColor(nb.data.color, PALETTE[0]);
     const acl = store.notebooks[nb.id];
     if (acl && acl.members && acl.members.length > 1) {
       const sh = $('.shared', row);
@@ -543,7 +546,7 @@ function renderNav() {
       for (const s of [...rowsFor(secs), ...(archOpen ? archSecs : [])]) {
         if (s === archSecs[0] && archOpen) box.appendChild(archToggle(archKey, archSecs.length, true));
         const srow = el('div', 'sec-row' + (ui.section === s.id ? ' current' : '') + (s.data.archived ? ' archived' : ''));
-        srow.style.setProperty('--tab', s.data.color || PALETTE[1]);
+        srow.style.setProperty('--tab', safeColor(s.data.color, PALETTE[1]));
         srow.innerHTML = `<span class="tab"></span><span class="label"></span><span class="count"></span><button class="more" aria-label="Optionen">${icon('more')}</button>`;
         $('.label', srow).textContent = s.data.name || 'Abschnitt';
         $('.count', srow).textContent = store.children(s.id, 'page').filter(p => !p.data.archived).length || '';
@@ -597,7 +600,7 @@ function renderPages() {
   const sec = rec(ui.section);
   $('#add-page').hidden = !sec;
   head.querySelector('.ph-title').textContent = sec ? (sec.data.name || 'Abschnitt') : 'Kein Abschnitt';
-  head.style.setProperty('--tab', sec ? (sec.data.color || PALETTE[1]) : 'transparent');
+  head.style.setProperty('--tab', sec ? safeColor(sec.data.color, PALETTE[1]) : 'transparent');
   if (!sec) { list.appendChild(el('div', 'empty-pages', 'Wähle links einen Abschnitt.')); return; }
   const all = store.children(sec.id, 'page');
   const pages = all.filter(p => !p.data.archived), arch = all.filter(p => p.data.archived);
@@ -1393,6 +1396,12 @@ function settingsMenu(anchor) {
     { label: 'Backup herunterladen', icon: 'download', action: () => { if (!navigator.onLine) return toast('Nur online möglich.'); location.href = '/api/backup'; } },
     '-',
     { label: 'Abmelden', icon: 'logout', action: async () => { try { await store.api('/api/logout', { method: 'POST' }); } catch (_) { /* egal */ } toast('Abgemeldet. Lokale Daten bleiben erhalten.'); store.sync(); } },
+    { label: 'Überall abmelden…', icon: 'logout', action: async () => {
+      const ok = await dialog({ title: 'Überall abmelden', text: 'Alle Geräte und Browser werden abgemeldet (auch dieses). Danach meldest du dich überall neu an. Lokale Daten bleiben erhalten.', ok: 'Überall abmelden' });
+      if (!ok) return;
+      try { await store.api('/api/logout-all', { method: 'POST' }); toast('Überall abgemeldet.'); } catch (e) { toast('Nicht möglich: ' + (e.message || e)); }
+      store.sync();
+    } },
     { label: 'Info', icon: 'info', action: async () => {
       let quota = '';
       if (navigator.storage && navigator.storage.estimate) {
@@ -1401,7 +1410,7 @@ function settingsMenu(anchor) {
       }
       const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
       const offline = desktop ? appName + ' – immer verfügbar' : 'serviceWorker' in navigator && navigator.serviceWorker.controller ? 'aktiv' : (window.isSecureContext ? 'wird eingerichtet' : 'nicht möglich (kein HTTPS)');
-      dialog({ title: 'Notizbuch', text: `Version 1.9.0${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
+      dialog({ title: 'Notizbuch', text: `Version 1.9.1${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
     } },
   ]);
 }
