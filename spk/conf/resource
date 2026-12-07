@@ -1,0 +1,10 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "Notizbuch-Import",
+        "permission": { "rw": ["Notizbuch"] }
+      }
+    ]
+  }
+}

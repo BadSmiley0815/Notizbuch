@@ -1,0 +1,19 @@
+[
+  {
+    "step_title": "Notizbuch einrichten",
+    "items": [
+      {
+        "type": "textfield",
+        "desc": "Auf diesem TCP-Port ist das Notizbuch per HTTPS erreichbar (https://NAS-IP:Port, zunächst mit selbstsigniertem Zertifikat). Für Cloudflare Tunnel als Dienst https://localhost:Port mit \"No TLS Verify\" eintragen.",
+        "subitems": [
+          {
+            "key": "wizard_port",
+            "desc": "Port",
+            "defaultValue": "8765",
+            "validator": { "allowBlank": false, "regex": { "expr": "/^[1-9][0-9]{3,4}$/", "errorText": "Bitte einen Port zwischen 1000 und 65535 eingeben." } }
+          }
+        ]
+      }
+    ]
+  }
+]

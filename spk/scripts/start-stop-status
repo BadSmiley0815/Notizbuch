@@ -1,0 +1,78 @@
+#!/bin/sh
+# Notizbuch – Start/Stopp für DSM 7
+PKG="Notizbuch"
+PKGDIR="/var/packages/${PKG}"
+TARGET="${SYNOPKG_PKGDEST:-${PKGDIR}/target}"
+VAR="${SYNOPKG_PKGVAR:-${PKGDIR}/var}"
+PIDFILE="${VAR}/notizbuch.pid"
+LOG="${VAR}/notizbuch.log"
+
+find_python() {
+  for p in /var/packages/Python3.11/target/usr/bin/python3.11 \
+           /var/packages/Python3.9/target/usr/bin/python3.9 \
+           /usr/local/bin/python3 /usr/bin/python3 /bin/python3; do
+    if [ -x "$p" ]; then echo "$p"; return 0; fi
+  done
+  return 1
+}
+
+is_running() {
+  [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+case "$1" in
+  start)
+    is_running && exit 0
+    PY="$(find_python)" || { echo "Python 3 wurde nicht gefunden." >> "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"; exit 1; }
+    PORT="$(cat "${VAR}/port" 2>/dev/null)"; [ -n "$PORT" ] || PORT=8765
+    mkdir -p "${VAR}/data"
+    # Log klein halten
+    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 5000000 ]; then mv -f "$LOG" "${LOG}.1"; fi
+    # DSM-Anmeldung nur verschlüsselt (HTTPS-Port aus der DSM-Konfiguration)
+    DSMURL="$(cat "${VAR}/dsm_url" 2>/dev/null)"
+    if [ -z "$DSMURL" ]; then
+      SP="$(sed -n 's/^secure_admin_port="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' /etc/synoinfo.conf 2>/dev/null | head -n1)"
+      DSMURL="https://127.0.0.1:${SP:-5001}"
+    fi
+    [ -f "${VAR}/allowed_users" ] || printf '# Erlaubte DSM-Benutzer, einer pro Zeile. Leer = alle DSM-Benutzer.\n' > "${VAR}/allowed_users"
+    # TLS-Zertifikat: eigenes in tls/cert.pem + tls/key.pem, sonst selbstsigniertes erzeugen
+    TLS="${VAR}/tls"
+    mkdir -p "$TLS"
+    if [ ! -s "$TLS/cert.pem" ] || [ ! -s "$TLS/key.pem" ]; then
+      openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 -subj "/CN=notizbuch" \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+        -keyout "$TLS/key.pem" -out "$TLS/cert.pem" >> "$LOG" 2>&1 \
+      || openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 -subj "/CN=notizbuch" \
+        -keyout "$TLS/key.pem" -out "$TLS/cert.pem" >> "$LOG" 2>&1
+      chmod 600 "$TLS/key.pem" 2>/dev/null
+    fi
+    if [ ! -s "$TLS/cert.pem" ] || [ ! -s "$TLS/key.pem" ]; then
+      echo "TLS-Zertifikat konnte nicht erzeugt werden – Start abgebrochen (keine unverschlüsselte Verbindung)." >> "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"
+      exit 1
+    fi
+    echo "$(date '+%Y-%m-%d %H:%M:%S') Zertifikat $(openssl x509 -in "$TLS/cert.pem" -noout -fingerprint -sha256 2>/dev/null)" >> "$LOG"
+    NOTES_DATA="${VAR}/data" NOTES_IMPORT="${PKGDIR}/shares/Notizbuch-Import" NOTES_PORT="$PORT" NOTES_DSM_URL="$DSMURL" NOTES_ALLOWED="${VAR}/allowed_users" NOTES_TLS_CERT="$TLS/cert.pem" NOTES_TLS_KEY="$TLS/key.pem" nohup "$PY" "${TARGET}/app/server.py" >> "$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+    sleep 2
+    is_running || { tail -n 5 "$LOG" >> "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"; exit 1; }
+    exit 0
+    ;;
+  stop)
+    if is_running; then
+      kill "$(cat "$PIDFILE")"
+      i=0; while is_running && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
+      is_running && kill -9 "$(cat "$PIDFILE")"
+    fi
+    rm -f "$PIDFILE"
+    exit 0
+    ;;
+  status)
+    is_running && exit 0 || exit 3
+    ;;
+  log)
+    echo "$LOG"; exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac

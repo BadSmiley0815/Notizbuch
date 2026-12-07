@@ -1,0 +1,12 @@
+# Nie ins Repository
+*.jks
+*.keystore
+keystore.properties
+android/build/
+desktop/node_modules/
+desktop/dist/
+dist/
+releases/
+__pycache__/
+*.pyc
+data/

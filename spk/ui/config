@@ -1,0 +1,16 @@
+{
+  ".url": {
+    "SYNO.SDS._ThirdParty.App.Notizbuch": {
+      "type": "url",
+      "icon": "images/notizbuch_{0}.png",
+      "title": "Notizbuch",
+      "desc": "Notizen mit Stift – offline-fähig",
+      "allUsers": true,
+      "protocol": "https",
+      "port": "8765",
+      "url": "/",
+      "grantPrivilege": "all",
+      "advanceGrantPrivilege": true
+    }
+  }
+}

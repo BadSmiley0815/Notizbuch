@@ -1,0 +1,8 @@
+#!/bin/sh
+VAR="${SYNOPKG_PKGVAR:-/var/packages/Notizbuch/var}"
+mkdir -p "${VAR}/data"
+# Port nur bei Neuinstallation setzen, bei Updates beibehalten
+if [ ! -f "${VAR}/port" ]; then
+  echo "${wizard_port:-8765}" > "${VAR}/port"
+fi
+exit 0

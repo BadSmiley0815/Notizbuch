@@ -1,0 +1,9 @@
+{
+  "name": "notizbuch",
+  "version": "1.7.4",
+  "description": "Notizbuch – Windows-Client mit Stifteingabe, offline-fähig, Sync mit der Synology",
+  "main": "main.js",
+  "author": "Roman Rausch",
+  "license": "UNLICENSED",
+  "productName": "Notizbuch"
+}
