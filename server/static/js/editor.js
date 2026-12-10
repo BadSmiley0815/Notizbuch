@@ -175,6 +175,27 @@ function fmtSize(n) {
   return (n / 1048576).toFixed(1) + ' MB';
 }
 
+// ---------------------------------------------------------------- Fälligkeit
+// Heutiges Datum als JJJJ-MM-TT (lokale Zeit)
+export function todayStr(d = new Date()) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+// Zustand eines Textfelds mit Fälligkeit: null | 'done' (alle Aufgaben abgehakt) | 'over' | 'today' | 'future'
+export function dueState(it, today = todayStr()) {
+  if (!it || it.type !== 'text' || !it.due || !/^\d{4}-\d{2}-\d{2}$/.test(it.due)) return null;
+  const all = (String(it.html || '').match(/class="todo(?: done)?"/g) || []);
+  if (all.length && all.every(c => c.includes('done'))) return 'done';
+  return it.due < today ? 'over' : it.due === today ? 'today' : 'future';
+}
+// Ist auf der Seite etwas fällig (heute oder überfällig)?
+export function pageDue(data, today = todayStr()) {
+  return !!(data && Array.isArray(data.items) && data.items.some(it => { const st = dueState(it, today); return st === 'over' || st === 'today'; }));
+}
+export function fmtDue(d) {
+  const [y, m, dd] = d.split('-').map(Number);
+  return new Date(y, m - 1, dd).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
 export class Editor {
   constructor(host, cb) {
     this.host = host;
@@ -1650,6 +1671,95 @@ export class Editor {
     this.changed();
   }
 
+  // Leiste „Fällig am …“ oben im Textfeld (rot, wenn fällig; grau, wenn alle Aufgaben erledigt)
+  renderDue(it, el) {
+    let bar = el.querySelector(':scope > .due-bar');
+    const st = dueState(it);
+    if (!st) { if (bar) bar.remove(); return; }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'due-bar';
+      bar.contentEditable = 'false';
+      bar.setAttribute('role', 'button');
+      bar.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); });
+      bar.addEventListener('click', e => {
+        e.stopPropagation();
+        if (this.isLocked()) return;
+        this.cb.onDue && this.cb.onDue(it);
+      });
+      el.insertBefore(bar, el.querySelector('.tx'));
+    }
+    bar.dataset.st = st;
+    const label = { over: 'Überfällig seit ', today: 'Heute fällig – ', future: 'Fällig am ', done: 'Erledigt · war fällig am ' }[st];
+    bar.textContent = (st === 'over' || st === 'today' ? '! ' : '') + label + fmtDue(it.due);
+    bar.title = this.isLocked() ? '' : 'Fälligkeit ändern oder entfernen';
+  }
+
+  // Fälligkeit eines Textfelds setzen (JJJJ-MM-TT) oder entfernen (leer)
+  setDue(id, due) {
+    if (this.isLocked()) return;
+    const it = this.data.items.find(i => i.id === id);
+    const el = it && this.itemEls.get(id);
+    if (!it || it.type !== 'text' || !el) return;
+    due = /^\d{4}-\d{2}-\d{2}$/.test(due || '') ? due : '';
+    if ((it.due || '') === due) return;
+    this.pushUndo();
+    if (due) it.due = due; else delete it.due;
+    this.stamp(it);
+    this.renderDue(it, el);
+    this.pushBelow(it, el);
+    this.changed();
+    this.layoutSoon();
+  }
+
+  // Aufräumen: Textfelder, Bilder und Dateien in ihrer Reihenfolge nach oben schieben, Lücken schließen.
+  // Jedes Feld bleibt links/rechts, wo es ist; nebeneinander Stehendes bleibt nebeneinander.
+  // Handschrift und Ausdrucke (Hintergrund) bleiben liegen – Felder rutschen nicht darüber.
+  tidy() {
+    if (this.isLocked() || !this.data) return 0;
+    const gap = 14, top = 110;
+    const list = [];
+    for (const it of this.data.items) {
+      if (it.bg) continue;
+      const el = this.itemEls.get(it.id);
+      if (!el || !el.isConnected) continue;
+      const cap = el.querySelector(':scope > .img-cap');
+      const above = cap ? cap.offsetHeight + 2 : 0;           // Bildüberschrift steht oberhalb des Bilds
+      list.push({ it, el, x0: it.x, x1: it.x + el.offsetWidth, above, h: el.offsetHeight, y: it.y });
+    }
+    if (!list.length) return 0;
+    list.sort((a, b) => (a.y - a.above) - (b.y - b.above) || a.x0 - b.x0);
+    const start = Math.min(top, ...list.map(o => o.y - o.above));
+    const obstacles = [];                                       // Handschrift bleibt, wo sie ist
+    this.boxes.forEach(b => obstacles.push(b));
+    const placed = [];
+    const hits = (x0, x1, y0, y1, b) => b.x0 < x1 && b.x1 > x0 && b.y0 < y1 + gap && b.y1 + gap > y0;
+    let moved = 0;
+    const plan = [];
+    for (const o of list) {
+      let y = start + o.above;                                  // Oberkante des Felds (ohne Überschrift)
+      for (const p of placed) if (p.x0 < o.x1 && p.x1 > o.x0) y = Math.max(y, p.y1 + gap + o.above);
+      for (let n = 0; n < 200; n++) {                           // nicht über Handschrift schieben
+        const b = obstacles.find(b => hits(o.x0, o.x1, y - o.above, y + o.h, b));
+        if (!b) break;
+        y = Math.max(y, b.y1 + gap + o.above);
+      }
+      y = Math.min(Math.ceil(y), o.y);                          // nie nach unten
+      placed.push({ x0: o.x0, x1: o.x1, y1: y + o.h });
+      if (y !== o.y) plan.push([o, y]);
+    }
+    if (!plan.length) return 0;
+    this.pushUndo();
+    for (const [o, y] of plan) {
+      o.it.y = y; o.el.style.top = y + 'px';
+      this.stamp(o.it); moved++;
+    }
+    if (this.hasSelection()) this.updateSelBox();
+    this.changed();
+    this.layoutSoon();
+    return moved;
+  }
+
   // Abgehakte Aufgaben (und ihre Überschriften) aus einem Textfeld entfernen; leeres Feld ganz löschen
   removeDone(id) {
     if (this.isLocked()) return;
@@ -1673,6 +1783,7 @@ export class Editor {
   updateDoneChip(it, el) {
     const tx = el && el.querySelector('.tx');
     if (!tx) return;
+    this.renderDue(it, el);
     const st = doneState(tx);
     let chip = el.querySelector('.done-chip');
     const show = st.allDone && !this.isLocked() && it.doneAck !== st.done;

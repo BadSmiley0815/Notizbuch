@@ -16,7 +16,7 @@ Synology-Paket (SPK) mit Server und Web-Oberfläche, dazu eine Windows-App (Elec
 ## Bauen
 
 ```
-tools/build-spk.sh 1.9.1-0044          # -> dist/Notizbuch-1.9.1-0044.spk
+tools/build-spk.sh 1.10.0-0045          # -> dist/Notizbuch-1.10.0-0045.spk
 ```
 Nimmt automatisch die neueste `releases/Notizbuch-Setup-*.exe` und `releases/Notizbuch-*.apk` mit (Auto-Update der Apps).
 Bei jeder Änderung Version hochzählen an drei Stellen: `server/server.py` (`VERSION`), `server/static/sw.js` (`VERSION`), Info-Dialog in `server/static/js/app.js` (`Version x.y.z`).
@@ -25,10 +25,10 @@ Die Oberfläche wird von Windows- und Android-App automatisch von der Synology n
 ## Schnittstellen
 
 - **MCP**: `https://<eigene Adresse>/mcp/<Zugangsschlüssel>` (Schlüssel `nbk_…`, in der App unter Einstellungen → „Claude-Zugänge (MCP)…“, je Zugang Lesen oder Lesen+Schreiben, optional auf Notizbücher beschränkt).
-  Werkzeuge: `list_notebooks`, `search_notes`, `read_page`, `create_page`, `add_text`, `add_image`, `add_attachment`, `list_import_files`.
+  Werkzeuge: `list_notebooks`, `search_notes`, `read_page`, `create_page`, `add_text`, `add_image`, `add_attachment`, `list_import_files`, `list_due`, `set_due`.
   Bilder/PDFs bevorzugt über den freigegebenen Ordner **„Notizbuch-Import“** auf der Synology (`import_file`), alternativ `POST <MCP-Adresse>/upload` (→ `upload_id`) oder Base64. Bestehender Inhalt wird über MCP nie verändert.
 - **Umwandlung Word/Excel → PDF**: Gotenberg-Container auf der NAS, Standard `http://127.0.0.1:3001` (NAS-Port 3001 → Container 3000).
-- **Seitendaten**: `items[]` `{id, type: text|image|file, x, y, w, h, html, file, bg, cap, ct, au/mu/us/t}`, `strokes[]` `{id, tool, color, size, pts, real, th, st}`; Aufgaben im HTML als `<div class="todo [done]" data-by data-at>`, Erledigtes unter `<div class="done-head">`.
+- **Seitendaten**: `items[]` `{id, type: text|image|file, x, y, w, h, html, file, bg, cap, ct, due (JJJJ-MM-TT), au/mu/us/t}`, `strokes[]` `{id, tool, color, size, pts, real, th, st}`; Aufgaben im HTML als `<div class="todo [done]" data-by data-at>`, Erledigtes unter `<div class="done-head">`.
 
 ## Arbeitsweise
 
@@ -46,6 +46,7 @@ tests/start.sh                       # Mock-DSM (Port 5999) + frischer Server au
 python3 tests/smoke_test.py          # Grundtest
 python3 tests/security_test.py       # Sicherheit (Schadcode, Dateien, Sitzungen, CSRF, MCP …)
 python3 tests/csp_test.py            # OCR und PDF laufen mit der Content-Security-Policy
+python3 tests/feature_1_10_test.py   # Aufräumen und Fälligkeit
 ```
 Testkonten (nur Mock): `roman`/`Geheim!1` (Administrator), `flo`/`Flo!2345`, `eve`/`Eve!2345`.
 

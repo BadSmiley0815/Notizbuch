@@ -46,7 +46,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import mcp
 
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 CLIENT_DIR = os.path.join(BASE_DIR, "client")      # Windows-Installer und Android-App für automatische Updates

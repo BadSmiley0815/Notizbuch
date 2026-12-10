@@ -290,8 +290,19 @@ TOOLS = [
      "description": "Fügt auf einer bestehenden Seite ein neues Textfeld hinzu – unten auf der Seite oder an Position x/y (Seitenkoordinaten, z. B. direkt unter einem markierten Bereich). Nur mit Schreibrecht, nicht bei gesperrten Seiten. Vorhandener Inhalt wird nicht verändert.",
      "inputSchema": {"type": "object", "properties": {"page_id": {"type": "string"}, "text": {"type": "string"},
                                                       "x": {"type": "number", "description": "linke Kante (optional)"},
-                                                      "y": {"type": "number", "description": "obere Kante (optional)"}},
+                                                      "y": {"type": "number", "description": "obere Kante (optional)"},
+                                                      "due": {"type": "string", "description": "Fälligkeit (optional), JJJJ-MM-TT – ab dem Tag erscheint in der App ein rotes !"}},
                      "required": ["page_id", "text"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": False}},
+    {"name": "list_due",
+     "description": "Listet Textfelder mit Fälligkeitsdatum (Standard: heute fällige und überfällige, nicht erledigte). Mit all=true auch künftige.",
+     "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean", "default": False}}, "additionalProperties": False},
+     "annotations": {"readOnlyHint": True}},
+    {"name": "set_due",
+     "description": "Setzt oder entfernt (due leer) die Fälligkeit eines Textfelds (item_id aus read_page). Nur mit Schreibrecht, nicht bei gesperrten Seiten. Der Text selbst bleibt unverändert.",
+     "inputSchema": {"type": "object", "properties": {"page_id": {"type": "string"}, "item_id": {"type": "string"},
+                                                      "due": {"type": "string", "description": "JJJJ-MM-TT, leer = entfernen"}},
+                     "required": ["page_id", "item_id", "due"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False}},
     {"name": "list_import_files",
      "description": "Zeigt die Dateien im freigegebenen Ordner „Notizbuch-Import“ auf der Synology (Name, Größe, Datum). "
@@ -358,6 +369,44 @@ class McpContext(object):
             raise ToolError("Dieser Zugang darf nur lesen. Schreibrecht in der Notizbuch-App unter „Claude-Zugänge“ vergeben.")
 
 
+DUE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _today():
+    return time.strftime("%Y-%m-%d")
+
+
+def due_state(it, today=None):
+    """None | 'done' | 'over' | 'today' | 'future' – wie in der App (editor.js dueState)."""
+    if not isinstance(it, dict) or it.get("type") != "text" or not DUE_RE.match(str(it.get("due") or "")):
+        return None
+    todos = re.findall(r'class="todo(?: done)?"', it.get("html") or "")
+    if todos and all("done" in t for t in todos):
+        return "done"
+    today = today or _today()
+    return "over" if it["due"] < today else "today" if it["due"] == today else "future"
+
+
+def _fmt_due(d):
+    y, m, dd = d.split("-")
+    return "%s.%s.%s" % (dd, m, y)
+
+
+def _parse_due(v):
+    """Datum als JJJJ-MM-TT oder TT.MM.JJJJ; leer = keine Fälligkeit."""
+    v = str(v or "").strip()
+    if not v:
+        return ""
+    m = re.match(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})$", v)
+    if m:
+        v = "%s-%02d-%02d" % (m.group(3), int(m.group(2)), int(m.group(1)))
+    try:
+        time.strptime(v, "%Y-%m-%d")
+    except ValueError:
+        raise ToolError("Datum bitte als JJJJ-MM-TT (z. B. 2026-12-24) oder TT.MM.JJJJ angeben.")
+    return v
+
+
 def tool_list_notebooks(ctx, args):
     rows = [r for r in ctx.con.execute("SELECT * FROM records WHERE deleted=0") if r["nb"] in ctx.notebooks]
     by_parent = {}
@@ -383,6 +432,8 @@ def tool_list_notebooks(ctx, args):
                     flags.append("gesperrt")
                 if pd.get("strokes"):
                     flags.append("Handschrift")
+                if any(due_state(it) in ("over", "today") for it in pd.get("items") or []):
+                    flags.append("FÄLLIG")
                 lines.append("      – %s  (page_id: %s, geändert %s von %s%s)" % (
                     pd.get("title") or "Unbenannte Seite", pg["id"], fmt_time(pg["updated"]), pg["modified_by"] or "?",
                     ", " + ", ".join(flags) if flags else ""))
@@ -444,7 +495,10 @@ def tool_read_page(ctx, args):
         pos = "x=%d y=%d" % (it.get("x", 0), it.get("y", 0))
         if it.get("type") == "text":
             ein = (" · eingefügt %s" % fmt_time(it["ct"])) if isinstance(it.get("ct"), (int, float)) else ""
-            lines.append("\n[Textfeld · %s%s · %s]\n%s" % (who, ein, pos, strip_html(it.get("html"))))
+            st = due_state(it)
+            if st:
+                ein += " · fällig am %s%s" % (_fmt_due(it["due"]), {"over": " (ÜBERFÄLLIG)", "today": " (HEUTE)", "done": " (alles erledigt)", "future": ""}[st])
+            lines.append("\n[Textfeld id=%s · %s%s · %s]\n%s" % (it.get("id"), who, ein, pos, strip_html(it.get("html"))))
         elif it.get("type") == "image":
             lines.append("\n[Bild%s · %s%s · %s · %s]" % (" (Hintergrund)" if it.get("bg") else "", it.get("name") or "",
                                                          (" · Überschrift „%s“" % it["cap"]) if it.get("cap") else "", who, pos))
@@ -862,9 +916,12 @@ def tool_add_text(ctx, args):
     text = (args.get("text") or "").strip()
     if not text:
         raise ToolError("Kein Text angegeben.")
+    due = _parse_due(args.get("due"))
     boxes, bottom = _page_boxes(d)
     pos = _pos_arg(args)
     item = _text_item(ctx, text, pos[1] if pos else bottom + 40)
+    if due:
+        item["due"] = due
     if pos:
         item["x"] = pos[0]
         item["y"] = _free_y(boxes, item["x"], item["w"], item["y"])
@@ -877,16 +934,63 @@ def tool_add_text(ctx, args):
     ctx.con.execute("UPDATE records SET data=?, updated=?, modified_by=?, rev=? WHERE id=?",
                     (json.dumps(d, ensure_ascii=False, separators=(",", ":")), now, AI_USER, ctx.srv.next_rev(ctx.con), r["id"]))
     where = "bei x=%d, y=%d" % pos if pos else "unten auf der Seite"
+    if due:
+        where += ", fällig am %s" % _fmt_due(due)
     return [{"type": "text", "text": "Text auf „%s“ ergänzt (%s, Kürzel KI). Der vorherige Stand liegt im Seitenverlauf." % (d.get("title") or "Seite", where)}]
+
+
+def tool_list_due(ctx, args):
+    today = _today()
+    names = {}
+    for r in ctx.con.execute("SELECT id, parent, data FROM records WHERE type IN ('notebook','section') AND deleted=0"):
+        names[r["id"]] = (json.loads(r["data"]).get("name") or "", r["parent"])
+    rows = []
+    for r in ctx.con.execute("SELECT * FROM records WHERE type='page' AND deleted=0"):
+        if r["nb"] not in ctx.notebooks:
+            continue
+        d = json.loads(r["data"])
+        for it in d.get("items") or []:
+            st = due_state(it, today)
+            if not st or (not args.get("all") and st not in ("over", "today")):
+                continue
+            sec = names.get(r["parent"], ("", None))
+            nb = names.get(sec[1], ("", None))
+            first = (strip_html(it.get("html")) or "").strip().split("\n")[0][:80]
+            rows.append((it["due"], "– %s%s · %s › %s › %s  (page_id: %s, item_id: %s)\n  %s" % (
+                _fmt_due(it["due"]), {"over": " ÜBERFÄLLIG", "today": " HEUTE", "done": " erledigt", "future": ""}[st],
+                nb[0], sec[0], d.get("title") or "Unbenannte Seite", r["id"], it.get("id"), first)))
+    rows.sort()
+    if not rows:
+        return [{"type": "text", "text": "Nichts fällig." if not args.get("all") else "Keine Textfelder mit Fälligkeit."}]
+    return [{"type": "text", "text": "%d Einträge:\n\n%s" % (len(rows), "\n".join(x[1] for x in rows))}]
+
+
+def tool_set_due(ctx, args):
+    r, d = _writable_page(ctx, args)
+    due = _parse_due(args.get("due"))
+    it = next((i for i in d.get("items") or [] if isinstance(i, dict) and i.get("id") == args.get("item_id")), None)
+    if it is None or it.get("type") != "text":
+        raise ToolError("Textfeld nicht gefunden: %s (item_id aus read_page verwenden)" % args.get("item_id"))
+    if (it.get("due") or "") == due:
+        return [{"type": "text", "text": "Unverändert."}]
+    if due:
+        it["due"] = due
+    else:
+        it.pop("due", None)
+    it["t"] = ctx.srv.now_ms()
+    it["mu"] = AI_USER
+    _save_page(ctx, r, d)
+    return [{"type": "text", "text": ("Fälligkeit auf %s gesetzt." % _fmt_due(due)) if due else "Fälligkeit entfernt."}]
 
 
 HANDLERS = {"list_notebooks": tool_list_notebooks, "search_notes": tool_search, "read_page": tool_read_page,
             "create_page": tool_create_page, "add_text": tool_add_text,
-            "add_image": tool_add_image, "add_attachment": tool_add_attachment, "list_import_files": tool_list_import_files}
+            "add_image": tool_add_image, "add_attachment": tool_add_attachment, "list_import_files": tool_list_import_files,
+            "list_due": tool_list_due, "set_due": tool_set_due}
 
 INSTRUCTIONS = ("Zugriff auf das persönliche Notizbuch (OneNote-ähnlich) auf einer Synology. Struktur: Notizbücher > Abschnitte > Seiten. "
                 "Seiten enthalten getippte Textfelder, Handschrift (als Bild in read_page) und Bilder. Erst list_notebooks oder "
-                "search_notes verwenden, dann read_page. Schreiben nur mit create_page/add_text/add_image/add_attachment (Bilder/PDFs am besten über den Ordner „Notizbuch-Import“, siehe list_import_files); bestehender Inhalt wird nie geändert.")
+                "search_notes verwenden, dann read_page. Schreiben nur mit create_page/add_text/add_image/add_attachment (Bilder/PDFs am besten über den Ordner „Notizbuch-Import“, siehe list_import_files); bestehender Inhalt wird nie geändert – nur die Fälligkeit eines Textfelds (set_due). Fällige Einträge: list_due.")
 
 
 def handle_rpc(srv, con, tok_row, msg):

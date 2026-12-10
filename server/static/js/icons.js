@@ -30,6 +30,8 @@ const P = {
   olist: '<path d="M10 6h10M10 12h10M10 18h10M4 4.5l1.5-.8V8M3.8 14.2c.4-.7 2.4-.8 2.2.6-.1.7-2.2 1.9-2.2 2.7H6"/>',
   check: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12.5l2.7 2.7L16.5 9"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 9"/>',
+  due: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4M12 13v3M12 18.2v.1"/>',
+  tidy: '<path d="M4 20h10M4 15h10M4 10h7M17 20V8M14 11l3-3 3 3M4 4h16"/>',
   lines: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M7 8h10M7 12h10M7 16h10"/>',
   hand: '<path d="M8 13V6a1.5 1.5 0 0 1 3 0v6M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v7c0 4-2.5 7.5-6.5 7.5-2.4 0-3.8-1-5.2-3.1L3.6 13.6a1.5 1.5 0 0 1 2.4-1.8L8 14"/>',
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',

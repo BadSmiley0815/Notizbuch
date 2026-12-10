@@ -1,5 +1,11 @@
 # Änderungen
 
+## 1.10.0
+
+- **Fälligkeit je Textfeld:** ⋯ am Textfeld → „Fällig am…“. Oben im Feld steht dann „Fällig am …“; ab dem Tag wird die Leiste rot und an Seite, Abschnitt und Notizbuch erscheint ein rotes !. Verschwindet, wenn das Datum verschoben oder entfernt wird oder alle Aufgaben im Feld abgehakt sind. Antippen der Leiste ändert das Datum.
+- **Aufräumen:** neuer Knopf in der Werkzeugleiste (auch im ⋯-Menü von Textfeld und Seite). Schiebt Textfelder, Bilder und Dateien in ihrer Reihenfolge nach oben und schließt Lücken; links/rechts bleibt jedes Feld, wo es ist. Handschrift bleibt liegen. Rückgängig mit Strg+Z.
+- Claude (MCP): `read_page` zeigt Fälligkeiten und Feld-IDs, `add_text` mit `due`, neu `list_due` und `set_due`.
+
 ## 1.9.1 – Sicherheitsupdate
 
 **Bitte einspielen.** Nach dem Update melden sich alle Benutzer einmal neu an (Browser, Windows- und Android-App).

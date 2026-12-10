@@ -6,6 +6,7 @@ Selbst gehostete Notizbuch-App im Stil von OneNote für ein Synology NAS (DSM 7)
 
 ## Funktionen
 
+- **Fälligkeit:** Textfelder mit Datum, rotes ! an Seite, Abschnitt und Notizbuch; „Aufräumen“ schließt Lücken
 - **Struktur:** Notizbücher › Abschnitte › Seiten, Unterseiten, Archiv, Papierkorb und Seitenverlauf (30 Tage)
 - **Freie Leinwand:** Textfelder (Fett, Kursiv, Unterstrichen, Durchgestrichen, Listen, Aufgaben mit Kontrollkästchen), Bilder mit Überschrift, Dateianhänge
 - **Stift:** Druckempfindlich, Farben, Dicke, gestrichelt/gepunktet, Textmarker, Radierer, Handballenerkennung (iPad, Surface)
@@ -39,7 +40,7 @@ Zugriff von unterwegs z. B. über einen Reverse-Proxy oder Cloudflare-Tunnel auf
 | `android/` | Android-App (WebView-Hülle) |
 | `tools/` | `build-spk.sh` – baut das Paket |
 
-Paket bauen: `tools/build-spk.sh 1.9.1-0044` (legt `dist/Notizbuch-1.9.1-0044.spk` an; Windows-/Android-App aus `releases/` werden für die Auto-Updates mit eingepackt).
+Paket bauen: `tools/build-spk.sh 1.10.0-0045` (legt `dist/Notizbuch-1.10.0-0045.spk` an; Windows-/Android-App aus `releases/` werden für die Auto-Updates mit eingepackt).
 
 ## Hinweise
 

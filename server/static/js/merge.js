@@ -118,7 +118,7 @@ function mergeEl(b, s, l, ini) {
   if (s.type === 'text' && l.type === 'text') {
     const newer = (l.t || 0) > (s.t || 0) ? l : s;
     const r = clone(newer);
-    for (const f of ['x', 'y', 'w']) r[f] = pick3(b[f], s[f], l[f], s.t, l.t);
+    for (const f of ['x', 'y', 'w', 'due']) { r[f] = pick3(b[f], s[f], l[f], s.t, l.t); if (r[f] === undefined) delete r[f]; }
     r.html = mergeHtml(b.html || '', s.html || '', l.html || '', ini(s.mu || s.au), ini(l.mu || l.au));
     r.us = [...new Set([...(s.us || []), ...(l.us || [])])];
     r.t = Math.max(s.t || 0, l.t || 0) + 1;

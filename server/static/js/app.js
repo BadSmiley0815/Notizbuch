@@ -1,5 +1,5 @@
 import * as store from './store.js';
-import { Editor, paintStroke } from './editor.js';
+import { Editor, paintStroke, pageDue, todayStr, dueState } from './editor.js';
 import { mergePage } from './merge.js';
 import { icon } from './icons.js';
 import { loadBitmap, detectDocument, warpDocument, rotateBlob } from './scan.js';
@@ -518,6 +518,8 @@ function renderNav() {
     empty.appendChild(b);
     list.appendChild(empty);
   }
+  const due = dueIndex();
+  dueSig = [...due.pages].sort().join(',') + '|' + todayStr();
   for (const nb of notebooks) {
     const open = ui.open.has(nb.id);
     const row = el('div', 'nb-row' + (ui.notebook === nb.id ? ' current' : ''));
@@ -526,6 +528,7 @@ function renderNav() {
       <span class="label"></span><span class="shared" hidden title="">${icon('users')}</span><button class="more" aria-label="Optionen">${icon('more')}</button>`;
     $('.label', row).textContent = nb.data.name || 'Notizbuch';
     $('.nb-icon', row).style.color = safeColor(nb.data.color, PALETTE[0]);
+    if (due.nbs.has(nb.id)) $('.label', row).after(dueBang('in diesem Notizbuch ist etwas fällig'));
     const acl = store.notebooks[nb.id];
     if (acl && acl.members && acl.members.length > 1) {
       const sh = $('.shared', row);
@@ -550,6 +553,7 @@ function renderNav() {
         srow.innerHTML = `<span class="tab"></span><span class="label"></span><span class="count"></span><button class="more" aria-label="Optionen">${icon('more')}</button>`;
         $('.label', srow).textContent = s.data.name || 'Abschnitt';
         $('.count', srow).textContent = store.children(s.id, 'page').filter(p => !p.data.archived).length || '';
+        if (due.secs.has(s.id)) $('.label', srow).after(dueBang('in diesem Abschnitt ist etwas fällig'));
         srow.onclick = () => openSection(s.id);
         $('.more', srow).onclick = e => { e.stopPropagation(); sectionMenu(e.currentTarget, s); };
         box.appendChild(srow);
@@ -647,6 +651,7 @@ function pageRow(p, withPath = false, q = '') {
   }
   $('.pr-meta', row).textContent = meta;
   if (p.dirty) row.classList.add('unsynced');
+  if (!p.data.archived && pageDue(p.data)) $('.pr-title', row).prepend(dueBang('auf dieser Seite ist etwas fällig'));
   if (p.data.locked) row.classList.add('locked');
   row.onclick = () => { if (withPath) { const s = rec(p.parent); if (s) { ui.section = s.id; ui.notebook = s.parent; ui.open.add(s.parent); } } openPage(p.id); };
   $('.more', row).onclick = e => { e.stopPropagation(); pageMenu(e.currentTarget, p); };
@@ -825,6 +830,7 @@ function pageMenu(anchor, p) {
       const r = await dialog({ title: 'Seite verschieben', fields: [{ label: 'Ziel-Abschnitt', type: 'select', options: targets }], ok: 'Verschieben' });
       if (r) { flushEditor(); p.parent = r[0]; p.data.sort = nextSort(store.children(r[0], 'page')); store.save(p); if (ui.page === p.id) { ui.page = null; showPage(); } renderNav(); renderPages(); }
     } },
+    { label: 'Aufräumen (Lücken schließen)', icon: 'tidy', action: () => { if (editingId !== p.id) openPage(p.id); setTimeout(tidyPage, 50); } },
     { label: p.data.locked ? 'Seite entsperren' : 'Seite sperren', icon: p.data.locked ? 'unlock' : 'lock', action: () => {
       if (editingId !== p.id) openPage(p.id);
       toggleLock();
@@ -896,7 +902,7 @@ function showPage() {
 
 function onEditorChange() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { saveTimer = null; commitEditor(); }, 400);
+  saveTimer = setTimeout(() => { saveTimer = null; commitEditor(); dueRefresh(); }, 400);
   updateUndo();
 }
 
@@ -1041,8 +1047,60 @@ function textMenu(it, x, y) {
   const nDone = el ? el.querySelectorAll('.tx > .todo.done').length : 0;
   const items = [];
   if (nDone) items.push({ label: 'Erledigte entfernen (' + nDone + ')', icon: 'check', action: () => editor.removeDone(it.id) });
+  items.push({ label: it.due ? 'Fälligkeit ändern…' : 'Fällig am…', icon: 'due', action: () => dueDialog(it) });
+  if (it.due) items.push({ label: 'Fälligkeit entfernen', icon: 'due', action: () => editor.setDue(it.id, '') });
+  items.push({ label: 'Seite aufräumen', icon: 'tidy', action: () => tidyPage() });
+  items.push('-');
   items.push({ label: 'Textfeld löschen', icon: 'trash', danger: true, action: () => editor.deleteItem(it.id) });
   menu(at, items);
+}
+
+// Fälligkeit eines Textfelds wählen (leer = entfernen)
+async function dueDialog(it) {
+  if (editor.isLocked()) return toast('Seite ist gesperrt.');
+  const t = new Date(); t.setDate(t.getDate() + 1);
+  const r = await dialog({ title: it.due ? 'Fälligkeit ändern' : 'Fällig am',
+    text: 'Ist das Datum erreicht, erscheint ein rotes ! an Seite, Abschnitt und Notizbuch – bis alle Aufgaben im Feld abgehakt sind oder das Datum verschoben wird. Leer lassen zum Entfernen.',
+    fields: [{ label: 'Datum', type: 'date', value: it.due || todayStr(t) }], ok: 'Übernehmen' });
+  if (r) { editor.setDue(it.id, r[0]); dueRefresh(); }
+}
+
+// Seite aufräumen: Lücken zwischen Feldern schließen (Rückgängig mit Strg+Z)
+function tidyPage() {
+  if (!editor.data) return;
+  if (editor.isLocked()) return toast('Seite ist gesperrt.');
+  const n = editor.tidy();
+  toast(n ? 'Aufgeräumt – ' + n + (n === 1 ? ' Feld' : ' Felder') + ' nach oben geschoben. Rückgängig mit Strg+Z.' : 'Schon aufgeräumt – keine Lücken gefunden.');
+}
+
+// ---------------------------------------------------------------- Fällige Notizen (rotes !)
+let dueSig = '';
+function dueIndex() {
+  const today = todayStr();
+  const pages = new Set(), secs = new Set(), nbs = new Set();
+  store.records.forEach(r => {
+    if (r.deleted || r.type !== 'page' || r.data.archived) return;
+    if (!pageDue(r.data, today)) return;
+    const s = rec(r.parent);
+    if (!s || s.deleted || s.data.archived) return;
+    pages.add(r.id); secs.add(s.id); nbs.add(s.parent);
+  });
+  return { pages, secs, nbs };
+}
+function dueBang(where) {
+  const b = el('span', 'due-bang', '!');
+  b.title = 'Fällig: ' + where;
+  return b;
+}
+// nach Änderungen prüfen, ob sich etwas am ! geändert hat (dann Listen neu zeichnen)
+let dueT = null;
+function dueRefresh() {
+  clearTimeout(dueT);
+  dueT = setTimeout(() => {
+    const d = dueIndex();
+    const sig = [...d.pages].sort().join(',') + '|' + todayStr();
+    if (sig !== dueSig) { dueSig = sig; renderNav(); renderPages(); }
+  }, 300);
 }
 
 async function captionDialog(it) {
@@ -1114,6 +1172,7 @@ function buildToolbar() {
     <div class="grp">
       <button class="tb" id="btn-image" title="Bild oder Datei einfügen">${icon('image')}</button>
       <button class="tb" id="btn-bg" title="Linien / Kästchen / Leer">${icon('lines')}</button>
+      <button class="tb" id="btn-tidy" title="Aufräumen: Lücken zwischen Textfeldern und Bildern schließen">${icon('tidy')}</button>
       <button class="tb" id="btn-finger" title="Finger: zeichnen oder scrollen">${icon('finger')}</button>
       <button class="tb" id="btn-authors" title="Initialen ein-/ausblenden">${icon('users')}</button>
     </div>
@@ -1155,6 +1214,7 @@ function buildToolbar() {
     toast({ lines: 'Linien', grid: 'Kästchen', none: 'Leeres Blatt' }[nxt]);
   };
   $('#btn-lock').onclick = () => toggleLock();
+  $('#btn-tidy').onclick = () => tidyPage();
   $('#btn-finger').onclick = () => {
     editor.fingerDraw = !editor.fingerDraw;
     $('#btn-finger').classList.toggle('on', editor.fingerDraw);
@@ -1410,7 +1470,7 @@ function settingsMenu(anchor) {
       }
       const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
       const offline = desktop ? appName + ' – immer verfügbar' : 'serviceWorker' in navigator && navigator.serviceWorker.controller ? 'aktiv' : (window.isSecureContext ? 'wird eingerichtet' : 'nicht möglich (kein HTTPS)');
-      dialog({ title: 'Notizbuch', text: `Version 1.9.1${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
+      dialog({ title: 'Notizbuch', text: `Version 1.10.0${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
     } },
   ]);
 }
@@ -1801,6 +1861,7 @@ async function main() {
     onItemMenu: (it, x, y) => itemMenu(it, x, y),
     onTextMenu: (it, x, y) => textMenu(it, x, y),
     onCaption: it => captionDialog(it),
+    onDue: it => dueDialog(it),
     onSetTool: t => setTool(t),
     onLockChange: locked => renderLockState(locked),
     onUnlockRequest: () => toggleLock(),
@@ -1820,6 +1881,7 @@ async function main() {
     initials: u => store.initials(u),
     color: u => store.colorOf(u),
   });
+  window.__editor = editor;                               // für Tests und Fehlersuche
   store.setMerge((b, sv, l) => mergePage(b, sv, l, store.initials));
   try { editor.setShowAuthors(localStorage.getItem('nb.authors') !== '0'); } catch (_) { editor.setShowAuthors(true); }
   buildToolbar();
@@ -1873,6 +1935,8 @@ async function main() {
   });
 
   setInterval(presenceTick, 10000);
+  setInterval(dueRefresh, 5 * 60 * 1000);                 // neuer Tag -> rotes ! aktualisieren
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) dueRefresh(); });
 
   // gespeicherte Auswahl validieren
   if (!rec(ui.section)) ui.section = null;
