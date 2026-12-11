@@ -40,7 +40,7 @@ Zugriff von unterwegs z. B. über einen Reverse-Proxy oder Cloudflare-Tunnel auf
 | `android/` | Android-App (WebView-Hülle) |
 | `tools/` | `build-spk.sh` – baut das Paket |
 
-Paket bauen: `tools/build-spk.sh 1.10.0-0045` (legt `dist/Notizbuch-1.10.0-0045.spk` an; Windows-/Android-App aus `releases/` werden für die Auto-Updates mit eingepackt).
+Paket bauen: `tools/build-spk.sh 1.10.1-0046` (legt `dist/Notizbuch-1.10.1-0046.spk` an; Windows-/Android-App aus `releases/` werden für die Auto-Updates mit eingepackt).
 
 ## Hinweise
 

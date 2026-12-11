@@ -304,6 +304,17 @@ TOOLS = [
                                                       "due": {"type": "string", "description": "JJJJ-MM-TT, leer = entfernen"}},
                      "required": ["page_id", "item_id", "due"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False}},
+    {"name": "replace_text",
+     "description": "Ersetzt den Inhalt eines bestehenden Textfelds (item_id aus read_page) – z. B. um eine Liste auf den neuen Stand zu bringen, statt sie unten neu anzuhängen. Nur für Felder, die Claude selbst angelegt hat („von Claude angelegt“ in read_page). Position, Breite und Fälligkeit bleiben. Der vorherige Stand liegt im Seitenverlauf.",
+     "inputSchema": {"type": "object", "properties": {"page_id": {"type": "string"}, "item_id": {"type": "string"},
+                                                      "text": {"type": "string", "description": "neuer Inhalt; gleiche Schreibweise wie bei add_text (Zeilen mit [ ] / [x] werden Aufgaben, **fett**, ~~durchgestrichen~~)"}},
+                     "required": ["page_id", "item_id", "text"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True}},
+    {"name": "delete_item",
+     "description": "Löscht ein Textfeld, Bild oder einen Anhang (item_id aus read_page), z. B. einen veralteten Stand. Nur für Elemente, die Claude selbst angelegt hat. Darunterliegende Felder rücken nach oben. Der vorherige Stand liegt 30 Tage im Seitenverlauf.",
+     "inputSchema": {"type": "object", "properties": {"page_id": {"type": "string"}, "item_id": {"type": "string"}},
+                     "required": ["page_id", "item_id"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True}},
     {"name": "list_import_files",
      "description": "Zeigt die Dateien im freigegebenen Ordner „Notizbuch-Import“ auf der Synology (Name, Größe, Datum). "
                     "Dort abgelegte Bilder/PDFs (z. B. Mail-Anhänge, die ein anderer Connector gespeichert hat; im Netzwerk: \\\\<NAS>\\Notizbuch-Import) "
@@ -493,6 +504,8 @@ def tool_read_page(ctx, args):
     for it in items:
         who = ", ".join(it.get("us") or ([it.get("au")] if it.get("au") else [])) or "?"
         pos = "x=%d y=%d" % (it.get("x", 0), it.get("y", 0))
+        if it.get("au") == AI_USER:
+            pos += " · von Claude angelegt (änderbar)"
         if it.get("type") == "text":
             ein = (" · eingefügt %s" % fmt_time(it["ct"])) if isinstance(it.get("ct"), (int, float)) else ""
             st = due_state(it)
@@ -500,13 +513,13 @@ def tool_read_page(ctx, args):
                 ein += " · fällig am %s%s" % (_fmt_due(it["due"]), {"over": " (ÜBERFÄLLIG)", "today": " (HEUTE)", "done": " (alles erledigt)", "future": ""}[st])
             lines.append("\n[Textfeld id=%s · %s%s · %s]\n%s" % (it.get("id"), who, ein, pos, strip_html(it.get("html"))))
         elif it.get("type") == "image":
-            lines.append("\n[Bild%s · %s%s · %s · %s]" % (" (Hintergrund)" if it.get("bg") else "", it.get("name") or "",
+            lines.append("\n[Bild id=%s%s · %s%s · %s · %s]" % (it.get("id"), " (Hintergrund)" if it.get("bg") else "", it.get("name") or "",
                                                          (" · Überschrift „%s“" % it["cap"]) if it.get("cap") else "", who, pos))
             if it.get("ocr"):
                 lines.append("Erkannter Text im Bild (OCR):\n%s" % it["ocr"])
             images.append(it)
         elif it.get("type") == "file":
-            lines.append("\n[Datei-Anhang: %s · %s · %s]" % (it.get("name") or "Datei", who, pos))
+            lines.append("\n[Datei-Anhang id=%s: %s · %s · %s]" % (it.get("id"), it.get("name") or "Datei", who, pos))
     strokes = d.get("strokes") or []
     if region:
         strokes = [s for s in strokes if isinstance(s, dict) and any(region[0] <= p[0] <= region[2] and region[1] <= p[1] <= region[3] for p in s.get("pts") or [])]
@@ -983,14 +996,85 @@ def tool_set_due(ctx, args):
     return [{"type": "text", "text": ("Fälligkeit auf %s gesetzt." % _fmt_due(due)) if due else "Fälligkeit entfernt."}]
 
 
+def _own_item(ctx, d, item_id, types=("text", "image", "file")):
+    it = next((i for i in d.get("items") or [] if isinstance(i, dict) and i.get("id") == item_id), None)
+    if it is None or it.get("type") not in types:
+        raise ToolError("Element nicht gefunden: %s (item_id aus read_page verwenden)" % item_id)
+    if it.get("au") != AI_USER:
+        raise ToolError("Dieses Element hat %s angelegt, nicht Claude. Claude darf nur selbst angelegte Felder ändern oder löschen – "
+                        "bitte in der App ändern oder ein neues Feld mit add_text ergänzen." % (it.get("au") or "ein Benutzer"))
+    return it
+
+
+def _page_text(d):
+    return "\n".join(strip_html(i.get("html")) for i in d.get("items") or []
+                     if isinstance(i, dict) and i.get("type") == "text").strip()[:20000]
+
+
+def tool_replace_text(ctx, args):
+    r, d = _writable_page(ctx, args)
+    it = _own_item(ctx, d, args.get("item_id"), ("text",))
+    text = (args.get("text") or "").strip()
+    if not text:
+        raise ToolError("Kein Text angegeben – zum Entfernen delete_item verwenden.")
+    new = _text_item(ctx, text, it.get("y") or 0)
+    now = ctx.srv.now_ms()
+    it["html"] = new["html"]
+    it["t"] = now
+    it["ct"] = now
+    it["mu"] = AI_USER
+    it["fit"] = 1                 # App passt Höhe an und schiebt Felder darunter weiter
+    us = it.get("us") or []
+    if AI_USER not in us:
+        it["us"] = us + [AI_USER]
+    d["text"] = _page_text(d)
+    _save_page(ctx, r, d)
+    return [{"type": "text", "text": "Textfeld auf „%s“ ersetzt. Der vorherige Stand liegt im Seitenverlauf." % (d.get("title") or "Seite")}]
+
+
+def tool_delete_item(ctx, args):
+    r, d = _writable_page(ctx, args)
+    it = _own_item(ctx, d, args.get("item_id"))
+    items = d.get("items") or []
+    x0, y0, x1, _ = _est_box(it)
+    items.remove(it)
+    # Darunterliegende Felder derselben Spalte nachrücken – genau bis zur alten Oberkante,
+    # aber nicht über Handschrift hinweg
+    below = [o for o in items if isinstance(o, dict) and not o.get("bg") and (o.get("y") or 0) > y0
+             and (o.get("x") or 0) < x1 and _est_box(o)[2] > x0]
+    limit = None
+    for st in d.get("strokes") or []:
+        pts = st.get("pts") if isinstance(st, dict) else None
+        if pts:
+            sx0, sx1 = min(p[0] for p in pts), max(p[0] for p in pts)
+            sy0 = min(p[1] for p in pts)
+            if sy0 > y0 and sx0 < x1 and sx1 > x0:
+                limit = sy0 if limit is None else min(limit, sy0)
+    moved = 0
+    if below:
+        shift = min(o.get("y") or 0 for o in below) - y0
+        now = ctx.srv.now_ms()
+        for o in below:
+            if shift > 0 and (limit is None or (o.get("y") or 0) < limit):
+                o["y"] = (o.get("y") or 0) - shift
+                o["t"] = now
+                moved += 1
+    d["text"] = _page_text(d)
+    _save_page(ctx, r, d)
+    kind = {"text": "Textfeld", "image": "Bild", "file": "Anhang"}[it["type"]]
+    return [{"type": "text", "text": "%s auf „%s“ gelöscht%s. Der vorherige Stand liegt 30 Tage im Seitenverlauf." % (
+        kind, d.get("title") or "Seite", (", %d Feld(er) nachgerückt" % moved) if moved else "")}]
+
+
 HANDLERS = {"list_notebooks": tool_list_notebooks, "search_notes": tool_search, "read_page": tool_read_page,
             "create_page": tool_create_page, "add_text": tool_add_text,
             "add_image": tool_add_image, "add_attachment": tool_add_attachment, "list_import_files": tool_list_import_files,
-            "list_due": tool_list_due, "set_due": tool_set_due}
+            "list_due": tool_list_due, "set_due": tool_set_due,
+            "replace_text": tool_replace_text, "delete_item": tool_delete_item}
 
 INSTRUCTIONS = ("Zugriff auf das persönliche Notizbuch (OneNote-ähnlich) auf einer Synology. Struktur: Notizbücher > Abschnitte > Seiten. "
                 "Seiten enthalten getippte Textfelder, Handschrift (als Bild in read_page) und Bilder. Erst list_notebooks oder "
-                "search_notes verwenden, dann read_page. Schreiben nur mit create_page/add_text/add_image/add_attachment (Bilder/PDFs am besten über den Ordner „Notizbuch-Import“, siehe list_import_files); bestehender Inhalt wird nie geändert – nur die Fälligkeit eines Textfelds (set_due). Fällige Einträge: list_due.")
+                "search_notes verwenden, dann read_page. Schreiben nur mit create_page/add_text/add_image/add_attachment (Bilder/PDFs am besten über den Ordner „Notizbuch-Import“, siehe list_import_files); fremder Inhalt wird nie geändert – nur die Fälligkeit (set_due). Von Claude selbst angelegte Felder lassen sich mit replace_text ersetzen oder mit delete_item löschen (z. B. Listen auf den neuen Stand bringen statt anzuhängen). Fällige Einträge: list_due.")
 
 
 def handle_rpc(srv, con, tok_row, msg):

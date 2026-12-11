@@ -1,5 +1,10 @@
 # Änderungen
 
+## 1.10.1
+
+- Claude (MCP): neu `replace_text` (Inhalt eines Textfelds ersetzen) und `delete_item` (Textfeld/Bild/Anhang löschen, Felder darunter rücken nach). Nur für Elemente, die Claude selbst angelegt hat; Einträge von Benutzern bleiben unantastbar. Der vorherige Stand liegt im Seitenverlauf.
+- `read_page` zeigt die IDs aller Elemente und kennzeichnet Claude-eigene.
+
 ## 1.10.0
 
 - **Fälligkeit je Textfeld:** ⋯ am Textfeld → „Fällig am…“. Oben im Feld steht dann „Fällig am …“; ab dem Tag wird die Leiste rot und an Seite, Abschnitt und Notizbuch erscheint ein rotes !. Verschwindet, wenn das Datum verschoben oder entfernt wird oder alle Aufgaben im Feld abgehakt sind. Antippen der Leiste ändert das Datum.

@@ -1470,7 +1470,7 @@ function settingsMenu(anchor) {
       }
       const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
       const offline = desktop ? appName + ' – immer verfügbar' : 'serviceWorker' in navigator && navigator.serviceWorker.controller ? 'aktiv' : (window.isSecureContext ? 'wird eingerichtet' : 'nicht möglich (kein HTTPS)');
-      dialog({ title: 'Notizbuch', text: `Version 1.10.0${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
+      dialog({ title: 'Notizbuch', text: `Version 1.10.1${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
     } },
   ]);
 }
