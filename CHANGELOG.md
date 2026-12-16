@@ -1,5 +1,12 @@
 # Änderungen
 
+## 1.10.2
+
+- **Direktlinks:** `…/#p=<Seite>` öffnet eine Seite, `…/#s=<Abschnitt>` einen Abschnitt – auch wenn sie erst noch vom Server kommen. Im ⋯-Menü von Seite und Abschnitt: „Link kopieren“.
+- **Verweise anderer Programme:** Seiten können Verweise tragen (z. B. „Kontor: Anlage …“). Sie stehen als Chips unter dem Datum, ein Klick öffnet sie, × entfernt sie. Verweise werden beim Zusammenführen als Menge behandelt.
+- Claude (MCP): neu `set_page_refs` (setzt/entfernt die Verweise eines Programms, nie Inhalt); `read_page` und `search_notes` zeigen die Verweise.
+- Tests laufen auch unter Windows (`tests/start.py`).
+
 ## 1.10.1
 
 - Claude (MCP): neu `replace_text` (Inhalt eines Textfelds ersetzen) und `delete_item` (Textfeld/Bild/Anhang löschen, Felder darunter rücken nach). Nur für Elemente, die Claude selbst angelegt hat; Einträge von Benutzern bleiben unantastbar. Der vorherige Stand liegt im Seitenverlauf.

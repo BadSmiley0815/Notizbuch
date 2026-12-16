@@ -173,6 +173,23 @@ export function plainText(data) {
 }
 
 // ini(user) -> Initialen für Konfliktmarkierungen
+// Verweise anderer Programme (z. B. Kontor) an der Seite: Menge je app/kind/id,
+// neuerer Stand gewinnt; entfernte merkt sich refsGone {Schlüssel: Zeit}.
+export const refKey = r => [r.app, r.kind, r.id].join('|');
+export function mergeRefs(s, l) {
+  const gone = Object.assign({}, (s && s.refsGone) || {});
+  for (const [k, t] of Object.entries((l && l.refsGone) || {})) if (!(gone[k] >= t)) gone[k] = t;
+  const by = new Map();
+  for (const r of [...((s && s.refs) || []), ...((l && l.refs) || [])]) {
+    if (!r || typeof r !== 'object') continue;
+    const k = refKey(r), cur = by.get(k);
+    if (!cur || (r.t || 0) > (cur.t || 0)) by.set(k, r);
+  }
+  const refs = [...by.values()].filter(r => !((gone[refKey(r)] || 0) >= (r.t || 0)));
+  for (const r of refs) delete gone[refKey(r)];
+  return { refs, gone };
+}
+
 export function mergePage(base, server, local, ini = u => (u || '?').slice(0, 2).toUpperCase()) {
   const b = base || {};
   const s = server || {};
@@ -194,6 +211,9 @@ export function mergePage(base, server, local, ini = u => (u || '?').slice(0, 2)
   out.archT = Math.max(s.archT || 0, l.archT || 0);
   if (!out.archived) { delete out.archived; }
   if (!out.archT) { delete out.archT; delete out.archBy; }
+  const refs = mergeRefs(s, l);
+  if (refs.refs.length) out.refs = refs.refs; else delete out.refs;
+  if (Object.keys(refs.gone).length) out.refsGone = refs.gone; else delete out.refsGone;
   out.gone = mergeGone(s.gone, l.gone);
   out.items = mergeList(b.items, s.items, l.items, out.gone, ini);
   out.strokes = mergeList(b.strokes, s.strokes, l.strokes, out.gone, ini);

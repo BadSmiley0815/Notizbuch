@@ -485,3 +485,11 @@ dialog.dlg.scan-dlg form { padding: 16px; }
   :root:not([data-theme="light"]) .item.text .due-bar[data-st="over"], :root:not([data-theme="light"]) .item.text .due-bar[data-st="today"] { background: #5a1f1c; color: #ffb4ab; }
 }
 :root[data-theme="dark"] .item.text .due-bar[data-st="over"], :root[data-theme="dark"] .item.text .due-bar[data-st="today"] { background: #5a1f1c; color: #ffb4ab; }
+
+/* Verweise anderer Programme (1.10.2) */
+.ref-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ref-chip { display: inline-flex; align-items: center; border-radius: 12px; background: #e6eef7; color: #24476b; font-size: 12.5px; }
+.ref-chip a { color: inherit; text-decoration: none; padding: 4px 4px 4px 10px; }
+.ref-chip a:hover { text-decoration: underline; }
+.ref-chip .ref-x { border: 0; background: none; color: inherit; cursor: pointer; padding: 2px 8px 2px 4px; font-size: 14px; line-height: 1; opacity: .7; }
+.ref-chip .ref-x:hover { opacity: 1; }

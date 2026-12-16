@@ -315,6 +315,20 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"page_id": {"type": "string"}, "item_id": {"type": "string"}},
                      "required": ["page_id", "item_id"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": True}},
+    {"name": "set_page_refs",
+     "description": "Setzt die Verweise eines anderen Programms an einer Seite (z. B. Kontor: Anlage oder Projekt). Die App zeigt sie als Chips in der Kopfzeile, ein Klick öffnet die Adresse. "
+                    "refs ersetzt alle bisherigen Verweise dieses Programms an der Seite; leere Liste = alle entfernen. Seiteninhalt wird nie verändert. Nur mit Schreibrecht; auch bei gesperrten Seiten erlaubt.",
+     "inputSchema": {"type": "object", "properties": {
+         "page_id": {"type": "string"},
+         "app": {"type": "string", "enum": ["kontor"], "default": "kontor"},
+         "refs": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {
+             "kind": {"type": "string", "enum": ["anlage", "projekt"]},
+             "id": {"type": "string", "description": "ID im anderen Programm"},
+             "label": {"type": "string", "description": "Anzeigename, z. B. „Musterstraße 6“"},
+             "url": {"type": "string", "description": "https://… – öffnet der Klick auf den Chip"}},
+             "required": ["kind", "id", "label", "url"], "additionalProperties": False}}},
+         "required": ["page_id", "refs"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True}},
     {"name": "list_import_files",
      "description": "Zeigt die Dateien im freigegebenen Ordner „Notizbuch-Import“ auf der Synology (Name, Größe, Datum). "
                     "Dort abgelegte Bilder/PDFs (z. B. Mail-Anhänge, die ein anderer Connector gespeichert hat; im Netzwerk: \\\\<NAS>\\Notizbuch-Import) "
@@ -470,14 +484,16 @@ def tool_search(ctx, args):
         d = json.loads(r["data"])
         title = d.get("title") or ""
         text = d.get("text") or "\n".join(strip_html(it.get("html", "")) for it in d.get("items") or [] if isinstance(it, dict))
-        hay = (title + "\n" + text).lower()
+        refs = " ".join(str(x.get("label") or "") for x in d.get("refs") or [] if isinstance(x, dict))
+        hay = (title + "\n" + text + "\n" + refs).lower()
         i = hay.find(q)
         if i < 0:
             continue
-        snip = (title + "\n" + text)[max(0, i - 60): i + 120].replace("\n", " ")
+        snip = (title + "\n" + text + "\n" + refs)[max(0, i - 60): i + 120].replace("\n", " ")
         sec = names.get(r["parent"], ("", None))
         nb = names.get(sec[1], ("", None))
-        hits.append("– %s › %s › %s  (page_id: %s)\n  …%s…" % (nb[0], sec[0], title or "Unbenannte Seite", r["id"], snip))
+        hits.append("– %s › %s › %s  (page_id: %s)\n  …%s…%s" % (nb[0], sec[0], title or "Unbenannte Seite", r["id"], snip,
+                                                                    ("\n  " + _ref_line(d)) if _ref_line(d) else ""))
         if len(hits) >= limit:
             break
     return [{"type": "text", "text": ("%d Treffer für „%s“:\n\n" % (len(hits), q) + "\n".join(hits)) if hits else "Keine Treffer für „%s“." % q}]
@@ -492,6 +508,8 @@ def tool_read_page(ctx, args):
              "Abschnitt: %s · zuletzt geändert %s von %s%s" % (
                  json.loads(sec["data"]).get("name") if sec else "?", fmt_time(r["updated"]), r["modified_by"] or "?",
                  " · GESPERRT" if d.get("locked") else "")]
+    if _ref_line(d):
+        lines.append(_ref_line(d))
     items = sorted([it for it in d.get("items") or [] if isinstance(it, dict)], key=lambda it: (it.get("y", 0), it.get("x", 0)))
     region = _region(args.get("region")) if args.get("region") else None
     if region:
@@ -1066,15 +1084,85 @@ def tool_delete_item(ctx, args):
         kind, d.get("title") or "Seite", (", %d Feld(er) nachgerückt" % moved) if moved else "")}]
 
 
+REF_APPS = {"kontor": "Kontor"}
+REF_KINDS = {"anlage": "Anlage", "projekt": "Projekt"}
+REF_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def _ref_key(r):
+    return "%s|%s|%s" % (r.get("app"), r.get("kind"), r.get("id"))
+
+
+def _ref_line(d):
+    refs = [r for r in d.get("refs") or [] if isinstance(r, dict)]
+    return "Verweise: " + "; ".join("%s: %s %s (%s:%s, %s)" % (
+        REF_APPS.get(r.get("app"), r.get("app")), REF_KINDS.get(r.get("kind"), r.get("kind")), r.get("label") or "",
+        r.get("kind"), r.get("id"), r.get("url")) for r in refs) if refs else ""
+
+
+def tool_set_page_refs(ctx, args):
+    ctx.need_write()
+    app = args.get("app") or "kontor"
+    if app not in REF_APPS:
+        raise ToolError("Unbekanntes Programm: %s" % app)
+    r = ctx.record(args.get("page_id", ""), "page")   # Verweise sind kein Inhalt: auch bei gesperrten Seiten
+    d = json.loads(r["data"])
+    raw = args.get("refs")
+    if not isinstance(raw, list) or len(raw) > 20:
+        raise ToolError("refs muss eine Liste mit höchstens 20 Einträgen sein.")
+    want = {}
+    for x in raw:
+        if not isinstance(x, dict):
+            raise ToolError("Jeder Verweis braucht kind, id, label und url.")
+        kind, rid = str(x.get("kind") or ""), str(x.get("id") or "")
+        label, url = " ".join(str(x.get("label") or "").split())[:120], str(x.get("url") or "").strip()
+        if kind not in REF_KINDS:
+            raise ToolError("kind muss %s sein." % " oder ".join(REF_KINDS))
+        if not REF_ID_RE.match(rid):
+            raise ToolError("Ungültige id: %s" % rid[:80])
+        if not label:
+            raise ToolError("label fehlt.")
+        if not re.match(r"^https?://[^\s<>\"']{3,}$", url, re.I) or len(url) > 500:
+            raise ToolError("url muss mit https:// oder http:// beginnen (höchstens 500 Zeichen).")
+        ref = {"app": app, "kind": kind, "id": rid, "label": label, "url": url}
+        want[_ref_key(ref)] = ref
+    now = ctx.srv.now_ms()
+    old = [o for o in d.get("refs") or [] if isinstance(o, dict)]
+    keep = [o for o in old if o.get("app") != app]
+    mine = {_ref_key(o): o for o in old if o.get("app") == app}
+    gone = dict(d.get("refsGone") or {})
+    out, changed = list(keep), False
+    for k, ref in want.items():
+        cur = mine.get(k)
+        if cur and all(cur.get(f) == ref[f] for f in ("label", "url")):
+            out.append(cur)
+        else:
+            out.append(dict(ref, t=now)); changed = True
+        gone.pop(k, None)
+    for k in mine:
+        if k not in want:
+            gone[k] = now; changed = True
+    if not changed:
+        return [{"type": "text", "text": "Unverändert (%d Verweis(e))." % len(want)}]
+    if out:
+        d["refs"] = out
+    else:
+        d.pop("refs", None)
+    if gone:
+        d["refsGone"] = gone
+    _save_page(ctx, r, d)
+    return [{"type": "text", "text": "%d Verweis(e) von %s an „%s“ gesetzt." % (len(want), REF_APPS[app], d.get("title") or "Seite")}]
+
+
 HANDLERS = {"list_notebooks": tool_list_notebooks, "search_notes": tool_search, "read_page": tool_read_page,
             "create_page": tool_create_page, "add_text": tool_add_text,
             "add_image": tool_add_image, "add_attachment": tool_add_attachment, "list_import_files": tool_list_import_files,
             "list_due": tool_list_due, "set_due": tool_set_due,
-            "replace_text": tool_replace_text, "delete_item": tool_delete_item}
+            "replace_text": tool_replace_text, "delete_item": tool_delete_item, "set_page_refs": tool_set_page_refs}
 
 INSTRUCTIONS = ("Zugriff auf das persönliche Notizbuch (OneNote-ähnlich) auf einer Synology. Struktur: Notizbücher > Abschnitte > Seiten. "
                 "Seiten enthalten getippte Textfelder, Handschrift (als Bild in read_page) und Bilder. Erst list_notebooks oder "
-                "search_notes verwenden, dann read_page. Schreiben nur mit create_page/add_text/add_image/add_attachment (Bilder/PDFs am besten über den Ordner „Notizbuch-Import“, siehe list_import_files); fremder Inhalt wird nie geändert – nur die Fälligkeit (set_due). Von Claude selbst angelegte Felder lassen sich mit replace_text ersetzen oder mit delete_item löschen (z. B. Listen auf den neuen Stand bringen statt anzuhängen). Fällige Einträge: list_due.")
+                "search_notes verwenden, dann read_page. Schreiben nur mit create_page/add_text/add_image/add_attachment (Bilder/PDFs am besten über den Ordner „Notizbuch-Import“, siehe list_import_files); fremder Inhalt wird nie geändert – nur die Fälligkeit (set_due). Von Claude selbst angelegte Felder lassen sich mit replace_text ersetzen oder mit delete_item löschen (z. B. Listen auf den neuen Stand bringen statt anzuhängen). Fällige Einträge: list_due. Verweise anderer Programme (z. B. Kontor-Anlage) an einer Seite: set_page_refs.")
 
 
 def handle_rpc(srv, con, tok_row, msg):

@@ -671,6 +671,46 @@ function openSection(id) {
   document.body.classList.add('pages-open-mobile');
 }
 
+// ---- Direktlinks: #p=<Seiten-ID> bzw. #s=<Abschnitts-ID> (1.10.2)
+function linkFor(kind, id) {
+  const base = desktop ? mcpBaseUrl() : location.origin;
+  return (base || location.origin).replace(/\/+$/, '') + '/#' + kind + '=' + id;
+}
+async function copyLink(kind, id) {
+  const url = linkFor(kind, id);
+  try { await navigator.clipboard.writeText(url); toast('Link kopiert.'); }
+  catch (_) { await dialog({ title: 'Link', fields: [{ label: 'Zum Kopieren markieren', value: url }], ok: 'Schließen' }); }
+}
+function readLinkHash() {
+  const m = /^#([ps])=([A-Za-z0-9_-]{1,64})$/.exec(location.hash || '');
+  return m ? { kind: m[1], id: m[2] } : null;
+}
+// final: nach erfolgreichem Abgleich nicht weiter warten
+function goToLink(final = false) {
+  const want = readLinkHash() || ui.pendingLink;
+  if (!want) return;
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  const r = rec(want.id);
+  const ok = r && ((want.kind === 'p' && r.type === 'page') || (want.kind === 's' && r.type === 'section'));
+  if (ok) {
+    ui.pendingLink = null;
+    if (want.kind === 's') { ui.open.add(r.parent); openSection(r.id); return; }
+    const s = rec(r.parent);
+    if (s) { ui.section = s.id; ui.notebook = s.parent; ui.open.add(s.parent); }
+    ui.search = ''; $('#search').value = '';
+    openPage(r.id);
+    return;
+  }
+  if (final) { ui.pendingLink = null; toast(want.kind === 'p' ? 'Seite nicht gefunden (gelöscht oder kein Zugriff).' : 'Abschnitt nicht gefunden (gelöscht oder kein Zugriff).'); return; }
+  if (!ui.pendingLink) toast(want.kind === 'p' ? 'Seite wird geladen …' : 'Abschnitt wird geladen …');
+  ui.pendingLink = want;
+}
+function openRef(r) {
+  if (!/^https?:\/\//i.test(r.url || '')) return;
+  if (desktop && desktop.openExternal) desktop.openExternal(r.url);
+  else window.open(r.url, '_blank', 'noopener');
+}
+
 function openPage(id) {
   flushEditor();
   ui.page = id;
@@ -799,6 +839,7 @@ function sectionMenu(anchor, s) {
       const r = await dialog({ title: 'Abschnitt bearbeiten', fields: [{ label: 'Name', value: s.data.name }, { label: 'Farbe', type: 'colors', value: s.data.color }], ok: 'Speichern' });
       if (r && r[0].trim()) { s.data.name = r[0].trim(); s.data.color = r[1]; store.save(s); renderNav(); renderPages(); }
     } },
+    { label: 'Link kopieren', icon: 'link', action: () => copyLink('s', s.id) },
     { label: s.data.archived ? 'Aus dem Archiv holen' : 'Abschnitt archivieren', icon: 'archive', action: () => setArchived(s, !s.data.archived) },
     { label: 'Nach oben', icon: 'up', action: () => moveInList(s, -1, 'section') },
     { label: 'Nach unten', icon: 'down', action: () => moveInList(s, 1, 'section') },
@@ -830,6 +871,7 @@ function pageMenu(anchor, p) {
       const r = await dialog({ title: 'Seite verschieben', fields: [{ label: 'Ziel-Abschnitt', type: 'select', options: targets }], ok: 'Verschieben' });
       if (r) { flushEditor(); p.parent = r[0]; p.data.sort = nextSort(store.children(r[0], 'page')); store.save(p); if (ui.page === p.id) { ui.page = null; showPage(); } renderNav(); renderPages(); }
     } },
+    { label: 'Link kopieren', icon: 'link', action: () => copyLink('p', p.id) },
     { label: 'Aufräumen (Lücken schließen)', icon: 'tidy', action: () => { if (editingId !== p.id) openPage(p.id); setTimeout(tidyPage, 50); } },
     { label: p.data.locked ? 'Seite entsperren' : 'Seite sperren', icon: p.data.locked ? 'unlock' : 'lock', action: () => {
       if (editingId !== p.id) openPage(p.id);
@@ -1470,7 +1512,7 @@ function settingsMenu(anchor) {
       }
       const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
       const offline = desktop ? appName + ' – immer verfügbar' : 'serviceWorker' in navigator && navigator.serviceWorker.controller ? 'aktiv' : (window.isSecureContext ? 'wird eingerichtet' : 'nicht möglich (kein HTTPS)');
-      dialog({ title: 'Notizbuch', text: `Version 1.10.1${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
+      dialog({ title: 'Notizbuch', text: `Version 1.10.2${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
     } },
   ]);
 }
@@ -1865,6 +1907,7 @@ async function main() {
     onSetTool: t => setTool(t),
     onLockChange: locked => renderLockState(locked),
     onUnlockRequest: () => toggleLock(),
+    onOpenRef: r => openRef(r),
     onPenSeen: () => {
       try { localStorage.setItem('nb.pen', '1'); } catch (_) { /* egal */ }
       // Erster Stift auf diesem Gerät: Finger scrollt wieder (außer bewusst anders eingestellt)
@@ -1915,7 +1958,7 @@ async function main() {
   store.onChange(evt => {
     if (evt.kind === 'status') {
       renderStatus();
-      if (store.status.state === 'ok') { maybeCreateDefault(); renderPages(); }
+      if (store.status.state === 'ok') { maybeCreateDefault(); renderPages(); if (ui.pendingLink) goToLink(true); }
       if (ui.pendingReload) reloadIfIdle();
       if (store.status.state === 'offline' && desktop && !certAsked) certPrompt().then(ok => { if (ok) store.sync(); });
       return;
@@ -1930,6 +1973,7 @@ async function main() {
       }
       if (ui.section && !rec(ui.section)) { ui.section = ui.page = null; renderPages(); showPage(); }
       if (!ui.section) autoSelect();
+      if (ui.pendingLink) goToLink();
     }
     if (evt.kind === 'local') { renderStatus(); }
   });
@@ -1943,6 +1987,8 @@ async function main() {
   if (!rec(ui.page)) ui.page = null;
   if (ui.section && !ui.page) { const p = store.children(ui.section, 'page'); ui.page = p.length ? p[0].id : null; }
   renderNav(); renderPages(); showPage(); renderStatus();
+  goToLink();
+  window.addEventListener('hashchange', () => goToLink());
 
   if (desktop) desktopServer = (await desktop.getServer()) || '';
   if (desktop && desktop.onUpdate) desktop.onUpdate(onDesktopUpdate);

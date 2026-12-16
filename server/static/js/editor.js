@@ -460,6 +460,7 @@ export class Editor {
     this.renderAll();
     this.setBg(data.bg, false);
     this.applyLock();
+    this.renderRefs();
     if (keepScroll) { this.scroll.scrollLeft = sx; this.scroll.scrollTop = sy; }
     else { this.scroll.scrollLeft = 0; this.scroll.scrollTop = 0; }
     this.cb.onUndoState && this.cb.onUndoState();
@@ -693,8 +694,45 @@ export class Editor {
     this.titleEl.readOnly = locked;
     this.itemsEl.querySelectorAll('.tx').forEach(tx => { tx.contentEditable = locked ? 'false' : 'true'; });
     this.renderLockChip();
+    if (this.data) this.renderRefs();
     this.cb.onLockChange && this.cb.onLockChange(locked);
   }
+  // Verweise anderer Programme (z. B. „Kontor: Anlage …“) – öffnen per Klick, × entfernt
+  renderRefs() {
+    const head = this.sheet.querySelector('.page-head');
+    let box = head.querySelector('.ref-chips');
+    const refs = (this.data && Array.isArray(this.data.refs) ? this.data.refs : []).filter(r => r && /^https?:\/\//i.test(r.url || ''));
+    if (!refs.length) { if (box) box.remove(); return; }
+    if (!box) { box = document.createElement('div'); box.className = 'ref-chips'; head.appendChild(box); }
+    box.innerHTML = '';
+    const APPS = { kontor: 'Kontor' }, KINDS = { anlage: 'Anlage', projekt: 'Projekt' };
+    for (const r of refs) {
+      const chip = document.createElement('span');
+      chip.className = 'ref-chip';
+      const a = document.createElement('a');
+      a.href = r.url; a.rel = 'noopener noreferrer'; a.target = '_blank';
+      a.textContent = (APPS[r.app] || r.app || 'Link') + ': ' + (KINDS[r.kind] ? KINDS[r.kind] + ' ' : '') + (r.label || r.id || '');
+      a.title = r.url;
+      a.addEventListener('click', e => { e.preventDefault(); this.cb.onOpenRef && this.cb.onOpenRef(r); });
+      chip.appendChild(a);
+      if (!this.isLocked()) {
+        const x = document.createElement('button');
+        x.type = 'button'; x.className = 'ref-x'; x.textContent = '×'; x.title = 'Verweis entfernen';
+        x.addEventListener('click', e => { e.preventDefault(); this.removeRef(r); });
+        chip.appendChild(x);
+      }
+      box.appendChild(chip);
+    }
+  }
+  removeRef(r) {
+    const k = [r.app, r.kind, r.id].join('|');
+    this.data.refs = (this.data.refs || []).filter(o => [o.app, o.kind, o.id].join('|') !== k);
+    if (!this.data.refs.length) delete this.data.refs;
+    this.data.refsGone = Object.assign({}, this.data.refsGone || {}, { [k]: this.cb.now() });
+    this.renderRefs();
+    this.changed();
+  }
+
   renderLockChip() {
     const head = this.sheet.querySelector('.page-head');
     let chip = head.querySelector('.lock-chip');

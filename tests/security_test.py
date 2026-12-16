@@ -45,7 +45,13 @@ s, h, b = http("POST", "/api/convert/config", {"url": "https://example.com"}, co
 check("Admin: nur Adressen im Heimnetz/auf der NAS", s == 400 and b"Heimnetz" in b, (s, b[:200]))
 
 # --- 6: Anmeldung mit riesigem Body
-s, h, b = http("POST", "/api/login", b'{"user":"' + b"a" * 200000 + b'"}', raw=True)
+# Nur den Kopf mit großer Content-Length senden und die Antwort lesen: Der Server antwortet 413, ohne den Body
+# zu lesen (unter Windows bricht das Senden eines großen Bodys sonst mit einem Verbindungsfehler ab).
+from http.client import HTTPSConnection as _HTTPS
+_c = _HTTPS("127.0.0.1", 8770, context=ctx, timeout=20)
+_c.putrequest("POST", "/api/login"); _c.putheader("Content-Type", "application/json")
+_c.putheader("Content-Length", "200012"); _c.endheaders()
+s = _c.getresponse().status; _c.close()
 check("Anmeldung lehnt große Anfragen ab", s == 413, s)
 
 # --- 11: CSRF
@@ -104,7 +110,7 @@ def mcp_key(cookie, write=True):
 def mcp_call(tok, name, args):
     s, h, b = http("POST", "/mcp/" + tok, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
     return s, json.loads(b)
-open(os.path.join(os.environ.get("NB_TEST_DIR", "/tmp/nbtest"), "import", "foto.png"), "wb").write(b"\x89PNG\r\n\x1a\n")
+open(os.path.join(TEST_DIR, "import", "foto.png"), "wb").write(b"\x89PNG\r\n\x1a\n")
 s, r = mcp_call(mcp_key(eve), "list_import_files", {})
 check("Import-Ordner für Nicht-Admin gesperrt", "Administrator" in json.dumps(r, ensure_ascii=False), r)
 s, r = mcp_call(mcp_key(roman), "list_import_files", {})

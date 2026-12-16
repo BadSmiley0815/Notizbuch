@@ -25,7 +25,7 @@ Die Oberfläche wird von Windows- und Android-App automatisch von der Synology n
 ## Schnittstellen
 
 - **MCP**: `https://<eigene Adresse>/mcp/<Zugangsschlüssel>` (Schlüssel `nbk_…`, in der App unter Einstellungen → „Claude-Zugänge (MCP)…“, je Zugang Lesen oder Lesen+Schreiben, optional auf Notizbücher beschränkt).
-  Werkzeuge: `list_notebooks`, `search_notes`, `read_page`, `create_page`, `add_text`, `add_image`, `add_attachment`, `list_import_files`, `list_due`, `set_due`, `replace_text`, `delete_item` (nur Claude-eigene Felder).
+  Werkzeuge: `list_notebooks`, `search_notes`, `read_page`, `create_page`, `add_text`, `add_image`, `add_attachment`, `list_import_files`, `list_due`, `set_due`, `replace_text`, `delete_item` (nur Claude-eigene Felder), `set_page_refs` (Verweise anderer Programme, z. B. Kontor).
   Bilder/PDFs bevorzugt über den freigegebenen Ordner **„Notizbuch-Import“** auf der Synology (`import_file`), alternativ `POST <MCP-Adresse>/upload` (→ `upload_id`) oder Base64. Bestehender Inhalt wird über MCP nie verändert.
 - **Umwandlung Word/Excel → PDF**: Gotenberg-Container auf der NAS, Standard `http://127.0.0.1:3001` (NAS-Port 3001 → Container 3000).
 - **Seitendaten**: `items[]` `{id, type: text|image|file, x, y, w, h, html, file, bg, cap, ct, due (JJJJ-MM-TT), au/mu/us/t}`, `strokes[]` `{id, tool, color, size, pts, real, th, st}`; Aufgaben im HTML als `<div class="todo [done]" data-by data-at>`, Erledigtes unter `<div class="done-head">`.
@@ -48,8 +48,16 @@ python3 tests/security_test.py       # Sicherheit (Schadcode, Dateien, Sitzungen
 python3 tests/csp_test.py            # OCR und PDF laufen mit der Content-Security-Policy
 python3 tests/feature_1_10_test.py   # Aufräumen und Fälligkeit
 python3 tests/mcp_edit_test.py       # Claude ersetzt/löscht nur eigene Felder
+python3 tests/feature_1_10_2_test.py # Direktlinks, Link kopieren, Verweise (set_page_refs)
 ```
+Unter Windows startet `lib.restart()` statt `start.sh` automatisch `tests/start.py` (gleicher Ablauf). Mit `NB_TEST_CHANNEL=msedge` nutzt Playwright den installierten Edge statt eines heruntergeladenen Chromiums.
 Testkonten (nur Mock): `roman`/`Geheim!1` (Administrator), `flo`/`Flo!2345`, `eve`/`Eve!2345`.
+
+## Direktlinks und Verweise (ab 1.10.2)
+
+- `#p=<Seiten-ID>` bzw. `#s=<Abschnitts-ID>` an der Adresse öffnen Seite bzw. Abschnitt; fehlt sie noch lokal, wartet die App bis nach dem Abgleich. ⋯-Menü: „Link kopieren“.
+- Seitendaten `refs: [{app, kind, id, label, url, t}]` + `refsGone: {"app|kind|id": Zeit}`; `merge.js` führt sie als Menge zusammen. Die App zeigt sie als Chips in der Kopfzeile (nur `http(s)`-Adressen, Text nur über `textContent`). In der Desktop-Hülle öffnet `notizbuchDesktop.openExternal(url)`, sonst ein neues Fenster.
+- `set_page_refs` ersetzt alle Verweise eines Programms an einer Seite; erlaubt mit Schreibrecht, auch bei gesperrten Seiten (kein Inhalt).
 
 ## Sicherheit
 
