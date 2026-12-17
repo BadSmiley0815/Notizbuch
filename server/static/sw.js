@@ -1,6 +1,6 @@
 // Service Worker: hält die App selbst offline verfügbar.
 // Notizen liegen in IndexedDB (store.js), nicht hier.
-const VERSION = '1.10.2';
+const VERSION = '1.10.3';
 const CACHE = 'notizbuch-' + VERSION;
 const ASSETS = [
   '/', '/index.html', '/style.css', '/manifest.webmanifest',

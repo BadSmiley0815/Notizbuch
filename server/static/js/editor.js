@@ -461,6 +461,7 @@ export class Editor {
     this.setBg(data.bg, false);
     this.applyLock();
     this.renderRefs();
+    this.clampTop();
     if (keepScroll) { this.scroll.scrollLeft = sx; this.scroll.scrollTop = sy; }
     else { this.scroll.scrollLeft = 0; this.scroll.scrollTop = 0; }
     this.cb.onUndoState && this.cb.onUndoState();
@@ -1331,7 +1332,8 @@ export class Editor {
     const dx = p[0] - g.p0[0], dy = p[1] - g.p0[1];
     const el = this.itemEls.get(g.it.id);
     if (g.mode === 'move') {
-      g.it.x = Math.max(0, Math.round(g.x + dx)); g.it.y = Math.max(0, Math.round(g.y + dy));
+      const minY = g.it.bg ? 0 : this.topLimit() + this.capAbove(el);   // nicht in den Titel
+      g.it.x = Math.max(0, Math.round(g.x + dx)); g.it.y = Math.max(minY, Math.round(g.y + dy));
       el.style.left = g.it.x + 'px'; el.style.top = g.it.y + 'px';
     } else if (g.mode === 'width') {
       g.it.w = Math.max(120, Math.round(g.w + dx));
@@ -1359,7 +1361,7 @@ export class Editor {
   // ---- Text
   createText(x, y) {
     this.pushUndo();
-    const it = this.stampNew({ id: newId(), type: 'text', x: Math.max(0, Math.round(x - 4)), y: Math.max(0, Math.round(y - 14)), w: 460, html: '' });
+    const it = this.stampNew({ id: newId(), type: 'text', x: Math.max(0, Math.round(x - 4)), y: Math.max(this.topLimit(), Math.round(y - 14)), w: 460, html: '' });
     this.data.items.push(it);
     const el = this.renderItem(it);
     const tx = el.querySelector('.tx');
@@ -1472,6 +1474,30 @@ export class Editor {
     }
     this.changed();
     this.layout();
+  }
+
+  // Oberste erlaubte Kante für Felder: unter Titel, Datum und Verweisen (mindestens 110)
+  topLimit() {
+    const h = this.sheet.querySelector('.page-head');
+    const b = h && h.offsetHeight ? Math.ceil(h.offsetTop + h.offsetHeight + 6) : 0;
+    return Math.max(110, b);
+  }
+  // Höhe der Bildüberschrift (steht oberhalb des Bilds)
+  capAbove(el) {
+    const cap = el && el.querySelector(':scope > .img-cap');
+    return cap ? cap.offsetHeight + 2 : 0;
+  }
+  // Felder alter Seiten, die in den Titel ragen, nach unten setzen (nur Anzeige; gespeichert wird beim nächsten Ändern)
+  clampTop() {
+    if (!this.data) return;
+    const top = this.topLimit();
+    for (const it of this.data.items) {
+      if (it.bg) continue;
+      const el = this.itemEls.get(it.id);
+      if (!el) continue;
+      const min = top + this.capAbove(el);
+      if ((it.y || 0) < min) { it.y = min; el.style.top = min + 'px'; }
+    }
   }
 
   // Unterkante des bisherigen Inhalts (Textfelder, Bilder, Handschrift)
@@ -1752,50 +1778,63 @@ export class Editor {
 
   // Aufräumen: Textfelder, Bilder und Dateien in ihrer Reihenfolge nach oben schieben, Lücken schließen.
   // Jedes Feld bleibt links/rechts, wo es ist; nebeneinander Stehendes bleibt nebeneinander.
-  // Handschrift und Ausdrucke (Hintergrund) bleiben liegen – Felder rutschen nicht darüber.
+  // Überlappende Felder: das untere rückt unter das obere, alles darunter rückt mit (1.10.3).
+  // Felder im Titelbereich rücken unter den Titel. Handschrift und Ausdrucke (Hintergrund) bleiben liegen.
+  // Rückgabe: { moved, overlaps } (moved = verschobene Felder, overlaps = gelöste Überlappungen)
   tidy() {
-    if (this.isLocked() || !this.data) return 0;
-    const gap = 14, top = 110;
+    const none = { moved: 0, overlaps: 0 };
+    if (this.isLocked() || !this.data) return none;
+    const gap = 14, top = this.topLimit();
     const list = [];
     for (const it of this.data.items) {
       if (it.bg) continue;
       const el = this.itemEls.get(it.id);
       if (!el || !el.isConnected) continue;
-      const cap = el.querySelector(':scope > .img-cap');
-      const above = cap ? cap.offsetHeight + 2 : 0;           // Bildüberschrift steht oberhalb des Bilds
+      const above = this.capAbove(el);                          // Bildüberschrift steht oberhalb des Bilds
       list.push({ it, el, x0: it.x, x1: it.x + el.offsetWidth, above, h: el.offsetHeight, y: it.y });
     }
-    if (!list.length) return 0;
+    if (!list.length) return none;
     list.sort((a, b) => (a.y - a.above) - (b.y - b.above) || a.x0 - b.x0);
-    const start = Math.min(top, ...list.map(o => o.y - o.above));
     const obstacles = [];                                       // Handschrift bleibt, wo sie ist
     this.boxes.forEach(b => obstacles.push(b));
     const placed = [];
     const hits = (x0, x1, y0, y1, b) => b.x0 < x1 && b.x1 > x0 && b.y0 < y1 + gap && b.y1 + gap > y0;
-    let moved = 0;
-    const plan = [];
-    for (const o of list) {
-      let y = start + o.above;                                  // Oberkante des Felds (ohne Überschrift)
-      for (const p of placed) if (p.x0 < o.x1 && p.x1 > o.x0) y = Math.max(y, p.y1 + gap + o.above);
-      for (let n = 0; n < 200; n++) {                           // nicht über Handschrift schieben
+    const below = y => {                                         // nicht über Handschrift schieben
+      for (let n = 0; n < 200; n++) {
         const b = obstacles.find(b => hits(o.x0, o.x1, y - o.above, y + o.h, b));
         if (!b) break;
         y = Math.max(y, b.y1 + gap + o.above);
       }
-      y = Math.min(Math.ceil(y), o.y);                          // nie nach unten
-      placed.push({ x0: o.x0, x1: o.x1, y1: y + o.h });
+      return y;
+    };
+    let o, overlaps = 0;
+    const plan = [];
+    for (o of list) {
+      let yf = top + o.above;                                   // frühestmögliche Oberkante (ohne Überschrift)
+      let clash = o.y - o.above < top;                          // ragt in den Titel
+      let hadOverlap = false;
+      for (const p of placed) {
+        if (!(p.x0 < o.x1 && p.x1 > o.x0)) continue;
+        yf = Math.max(yf, p.y1 + gap + o.above);
+        if (p.y1 > o.y - o.above + 1) clash = true;              // liegt (teilweise) auf einem Feld darüber
+        if (p.oy1 > o.y - o.above + 1) hadOverlap = true;        // lag schon vorher darauf
+      }
+      let y;
+      if (clash) { y = Math.ceil(below(yf)); if (hadOverlap) overlaps++; }
+      else y = Math.min(Math.ceil(below(yf)), o.y);              // sonst nie nach unten
+      placed.push({ x0: o.x0, x1: o.x1, y1: y + o.h, oy1: o.y + o.h });
       if (y !== o.y) plan.push([o, y]);
     }
-    if (!plan.length) return 0;
+    if (!plan.length) return none;
     this.pushUndo();
-    for (const [o, y] of plan) {
-      o.it.y = y; o.el.style.top = y + 'px';
-      this.stamp(o.it); moved++;
+    for (const [p, y] of plan) {
+      p.it.y = y; p.el.style.top = y + 'px';
+      this.stamp(p.it);
     }
     if (this.hasSelection()) this.updateSelBox();
     this.changed();
     this.layoutSoon();
-    return moved;
+    return { moved: plan.length, overlaps };
   }
 
   // Abgehakte Aufgaben (und ihre Überschriften) aus einem Textfeld entfernen; leeres Feld ganz löschen
@@ -1975,9 +2014,10 @@ Editor.prototype.onUp = function (e, cancel = false) {
     this.strokeAuthorsSoon();
     for (const it of this.data.items) {
       if (!this.sel.items.has(it.id)) continue;
-      it.x = Math.max(0, Math.round(it.x + dx)); it.y = Math.max(0, Math.round(it.y + dy));
-      this.stamp(it);
       const el = this.itemEls.get(it.id);
+      const minY = it.bg ? 0 : this.topLimit() + this.capAbove(el);       // nicht in den Titel
+      it.x = Math.max(0, Math.round(it.x + dx)); it.y = Math.max(minY, Math.round(it.y + dy));
+      this.stamp(it);
       el.style.left = it.x + 'px'; el.style.top = it.y + 'px';
     }
     this.updateSelBox();

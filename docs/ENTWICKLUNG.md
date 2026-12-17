@@ -49,6 +49,7 @@ python3 tests/csp_test.py            # OCR und PDF laufen mit der Content-Securi
 python3 tests/feature_1_10_test.py   # Aufräumen und Fälligkeit
 python3 tests/mcp_edit_test.py       # Claude ersetzt/löscht nur eigene Felder
 python3 tests/feature_1_10_2_test.py # Direktlinks, Link kopieren, Verweise (set_page_refs)
+python3 tests/feature_1_10_3_test.py # Aufräumen löst Überlappungen, Felder unter dem Titel
 ```
 Unter Windows startet `lib.restart()` statt `start.sh` automatisch `tests/start.py` (gleicher Ablauf). Mit `NB_TEST_CHANNEL=msedge` nutzt Playwright den installierten Edge statt eines heruntergeladenen Chromiums.
 Testkonten (nur Mock): `roman`/`Geheim!1` (Administrator), `flo`/`Flo!2345`, `eve`/`Eve!2345`.

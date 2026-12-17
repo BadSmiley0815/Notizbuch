@@ -158,7 +158,8 @@ input, select { font: inherit; color: inherit; }
 .sheet[data-tool="text"] { cursor: text; }
 .sheet[data-tool="eraser"] { cursor: cell; }
 
-.page-head { position: absolute; left: 48px; top: 28px; width: 640px; z-index: 3; }
+/* z-index wie .items (2), aber davor im DOM: Griffleiste und ⋯/× eines Felds liegen über dem Titel (1.10.3) */
+.page-head { position: absolute; left: 48px; top: 28px; width: 640px; z-index: 2; }
 .page-title { width: 100%; border: 0; border-bottom: 1px solid #cfc8bf; background: transparent; font-size: 28px; font-weight: 600; letter-spacing: -.015em; padding: 4px 0 6px; outline: none; color: #1d1b22; }
 .page-title::placeholder { color: #b5adb9; }
 .page-title:focus { border-bottom-color: var(--accent); }

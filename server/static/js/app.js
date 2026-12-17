@@ -1111,8 +1111,12 @@ async function dueDialog(it) {
 function tidyPage() {
   if (!editor.data) return;
   if (editor.isLocked()) return toast('Seite ist gesperrt.');
-  const n = editor.tidy();
-  toast(n ? 'Aufgeräumt – ' + n + (n === 1 ? ' Feld' : ' Felder') + ' nach oben geschoben. Rückgängig mit Strg+Z.' : 'Schon aufgeräumt – keine Lücken gefunden.');
+  const r = editor.tidy();
+  if (!r.moved) return toast('Schon aufgeräumt – keine Lücken oder Überlappungen gefunden.');
+  const parts = [];
+  if (r.overlaps) parts.push(r.overlaps + (r.overlaps === 1 ? ' Überlappung' : ' Überlappungen') + ' gelöst');
+  parts.push(r.moved + (r.moved === 1 ? ' Feld' : ' Felder') + ' verschoben');
+  toast('Aufgeräumt – ' + parts.join(', ') + '. Rückgängig mit Strg+Z.');
 }
 
 // ---------------------------------------------------------------- Fällige Notizen (rotes !)
@@ -1512,7 +1516,7 @@ function settingsMenu(anchor) {
       }
       const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
       const offline = desktop ? appName + ' – immer verfügbar' : 'serviceWorker' in navigator && navigator.serviceWorker.controller ? 'aktiv' : (window.isSecureContext ? 'wird eingerichtet' : 'nicht möglich (kein HTTPS)');
-      dialog({ title: 'Notizbuch', text: `Version 1.10.2${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
+      dialog({ title: 'Notizbuch', text: `Version 1.10.3${desktop && desktop.platform === 'android' ? ' (Android)' : ''}\nBenutzer: ${currentUser || '(nicht angemeldet)'}\n${desktop ? 'Server: ' + (desktopServer || 'nicht eingestellt') + '\n' : ''}Offline-Start: ${offline}\nDauerhafter Speicher: ${persisted ? 'ja' : 'nein'}\n${quota}\nNicht synchronisierte Änderungen: ${store.status.pending}`, ok: 'Schließen', cancel: '' });
     } },
   ]);
 }

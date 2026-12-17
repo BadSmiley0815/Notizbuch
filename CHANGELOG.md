@@ -1,5 +1,11 @@
 # Änderungen
 
+## 1.10.3
+
+- **Aufräumen löst Überlappungen:** Liegt ein Feld (teilweise) auf einem anderen, rückt es beim Aufräumen darunter, alles darunter rückt mit. Der Hinweis nennt die gelösten Überlappungen. Handschrift bleibt liegen, Rückgängig mit Strg+Z wie bisher.
+- **Felder bleiben unter dem Titel:** Textfelder, Bilder und Dateien lassen sich nicht mehr in den Bereich von Titel, Datum und Verweisen schieben (Verschieben, neues Feld, Aufräumen). Felder alter Seiten, die dort liegen, werden beim Öffnen darunter angezeigt.
+- Die Griffleiste mit ⋯ und × liegt über dem Titel – auch beim obersten Feld lässt sich das Menü anklicken.
+
 ## 1.10.2
 
 - **Direktlinks:** `…/#p=<Seite>` öffnet eine Seite, `…/#s=<Abschnitt>` einen Abschnitt – auch wenn sie erst noch vom Server kommen. Im ⋯-Menü von Seite und Abschnitt: „Link kopieren“.
